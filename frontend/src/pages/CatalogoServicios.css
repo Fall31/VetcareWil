@@ -225,6 +225,17 @@
   transform: translateY(0);
 }
 
+.btn-reservar:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+  filter: grayscale(0.35);
+}
+
+.btn-reservar:disabled:hover {
+  transform: none;
+  box-shadow: 0 4px 12px rgba(93, 173, 226, 0.3);
+}
+
 /* Estado vacío */
 .empty-state {
   text-align: center;

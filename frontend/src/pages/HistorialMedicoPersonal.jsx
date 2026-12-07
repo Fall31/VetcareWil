@@ -21,12 +21,10 @@ function HistorialMedicoPersonal() {
 
   // Estados para crear nuevo registro
   const [modalNuevo, setModalNuevo] = useState(false);
-  const [servicios, setServicios] = useState([]);
   const [diagnosticos, setDiagnosticos] = useState([]);
   const [tratamientos, setTratamientos] = useState([]);
   const [nuevoRegistro, setNuevoRegistro] = useState({
     id_diagnostico: '',
-    id_servicio: '',
     id_tratamiento: '',
     observaciones: ''
   });
@@ -72,7 +70,7 @@ function HistorialMedicoPersonal() {
       }
 
       setCiPersonal(personalData.ci_personal);
-      await cargarMascotas(personalData.ci_personal);
+      await cargarMascotas();
       await cargarCatalogos();
     } catch (err) {
       console.error('Error al verificar autenticación:', err);
@@ -82,70 +80,43 @@ function HistorialMedicoPersonal() {
     }
   };
 
-  // Cargar mascotas que han tenido citas con este personal
-  const cargarMascotas = async (ci) => {
+  // Cargar todas las mascotas registradas
+  const cargarMascotas = async () => {
     try {
-      // Obtener mascotas únicas de las reservas del personal
-      const { data: reservasData, error: reservasError } = await supabase
-        .from('reserva')
-        .select(`
-          ci_mascota,
-          mascota:ci_mascota (
-            ci_mascota,
-            nombre_mascota,
-            especie,
-            raza,
-            edad,
-            peso,
-            sexo,
-            cliente:ci_cliente (
-              nombre_cliente,
-              primer_apellido,
-              segundo_apellido,
-              telefono
-            )
-          )
-        `)
-        .eq('ci_personal', ci);
+      const { data, error: mascotasError } = await supabase
+        .from('mascota')
+        .select('*')
+        .order('nombre_mascota', { ascending: true });
 
-      if (reservasError) throw reservasError;
-
-      // Eliminar duplicados por ci_mascota
-      const mascotasUnicas = [];
-      const cis = new Set();
-      
-      reservasData.forEach(item => {
-        if (item.mascota && !cis.has(item.mascota.ci_mascota)) {
-          cis.add(item.mascota.ci_mascota);
-          mascotasUnicas.push(item.mascota);
-        }
-      });
-
-      setMascotas(mascotasUnicas);
+      if (mascotasError) throw mascotasError;
+      setMascotas(data || []);
     } catch (err) {
-      console.error('Error al cargar mascotas:', err);
-      setError('Error al cargar la lista de mascotas');
+      console.error('Error al cargar mascotas:', {
+        message: err.message,
+        details: err.details,
+        hint: err.hint,
+        code: err.code,
+      });
+      setError(`Error al cargar la lista de mascotas: ${err.message}`);
     }
   };
 
-  // Cargar catálogos (servicios, diagnósticos, tratamientos)
+  // Cargar catálogos que generan los IDs usados por el detalle del historial
   const cargarCatalogos = async () => {
     try {
-      const [serviciosRes, diagnosticosRes, tratamientosRes] = await Promise.all([
-        supabase.from('servicio').select('*').eq('estado', 'activo'),
+      const [diagnosticosRes, tratamientosRes] = await Promise.all([
         supabase.from('diagnostico').select('*'),
         supabase.from('tratamiento').select('*')
       ]);
 
-      if (serviciosRes.error) throw serviciosRes.error;
       if (diagnosticosRes.error) throw diagnosticosRes.error;
       if (tratamientosRes.error) throw tratamientosRes.error;
 
-      setServicios(serviciosRes.data || []);
       setDiagnosticos(diagnosticosRes.data || []);
       setTratamientos(tratamientosRes.data || []);
     } catch (err) {
       console.error('Error al cargar catálogos:', err);
+      setError('No se pudieron cargar los catálogos de diagnósticos y tratamientos');
     }
   };
 
@@ -153,6 +124,7 @@ function HistorialMedicoPersonal() {
   const cargarHistorial = async (ci_mascota) => {
     try {
       setLoading(true);
+      setError(null);
       setMascotaSeleccionada(mascotas.find(m => m.ci_mascota === ci_mascota));
 
       const { data, error } = await supabase
@@ -162,7 +134,6 @@ function HistorialMedicoPersonal() {
           historial_medico_detalle:historial_medico_detalle (
             *,
             diagnostico:id_diagnostico (*),
-            servicio:id_servicio (*),
             tratamiento:id_tratamiento (*)
           )
         `)
@@ -187,10 +158,15 @@ function HistorialMedicoPersonal() {
   };
 
   // Crear nuevo registro médico
-  const abrirModalNuevo = () => {
+  const abrirModalNuevo = (mascota = mascotaSeleccionada) => {
+    if (!mascota) return;
+    if (mascotaSeleccionada?.ci_mascota !== mascota.ci_mascota) {
+      setHistoriales([]);
+      void cargarHistorial(mascota.ci_mascota);
+    }
+    setMascotaSeleccionada(mascota);
     setNuevoRegistro({
       id_diagnostico: '',
-      id_servicio: '',
       id_tratamiento: '',
       observaciones: ''
     });
@@ -203,33 +179,37 @@ function HistorialMedicoPersonal() {
         alert('El diagnóstico y las observaciones son obligatorios');
         return;
       }
+      if (!mascotaSeleccionada) {
+        throw new Error('Selecciona una mascota antes de crear el historial.');
+      }
 
       setLoading(true);
 
-      // Obtener o crear historial para la mascota
-      let { data: historialData, error: historialError } = await supabase
+      // Reutilizar el historial principal de la mascota y crear uno si aún no existe
+      const { data: historialData, error: historialError } = await supabase
         .from('historial_medico')
         .select('id_historial')
         .eq('id_mascota', mascotaSeleccionada.ci_mascota)
-        .single();
+        .order('fecha_creacion', { ascending: false })
+        .limit(1)
+        .maybeSingle();
 
-      let id_historial;
+      if (historialError) throw historialError;
 
-      if (historialError || !historialData) {
+      let id_historial = historialData?.id_historial;
+      if (!id_historial) {
         // Crear nuevo historial
         const { data: nuevoHistorial, error: errorNuevo } = await supabase
           .from('historial_medico')
           .insert({
             id_mascota: mascotaSeleccionada.ci_mascota,
-            fecha_creacion: new Date().toISOString().split('T')[0]
+            fecha_creacion: new Date().toISOString()
           })
-          .select()
+          .select('id_historial')
           .single();
 
         if (errorNuevo) throw errorNuevo;
         id_historial = nuevoHistorial.id_historial;
-      } else {
-        id_historial = historialData.id_historial;
       }
 
       // Crear detalle
@@ -237,8 +217,7 @@ function HistorialMedicoPersonal() {
         .from('historial_medico_detalle')
         .insert({
           id_historial,
-          id_diagnostico: nuevoRegistro.id_diagnostico || null,
-          id_servicio: nuevoRegistro.id_servicio || null,
+          id_diagnostico: nuevoRegistro.id_diagnostico,
           id_tratamiento: nuevoRegistro.id_tratamiento || null,
           observaciones: nuevoRegistro.observaciones
         });
@@ -251,7 +230,7 @@ function HistorialMedicoPersonal() {
       await cargarHistorial(mascotaSeleccionada.ci_mascota);
     } catch (err) {
       console.error('Error al crear registro:', err);
-      alert('Error al crear el registro médico');
+      setError(`Error al crear el registro médico: ${err.message}`);
     } finally {
       setLoading(false);
     }
@@ -273,7 +252,7 @@ function HistorialMedicoPersonal() {
 
       if (error) throw error;
 
-      setDiagnosticos([...diagnosticos, data]);
+      setDiagnosticos(current => [...current, data]);
       setNuevoRegistro({ ...nuevoRegistro, id_diagnostico: data.id_diagnostico });
       setModalDiagnostico(false);
       setNuevoDiagnostico({ descripcion: '' });
@@ -301,7 +280,7 @@ function HistorialMedicoPersonal() {
 
       if (error) throw error;
 
-      setTratamientos([...tratamientos, data]);
+      setTratamientos(current => [...current, data]);
       setNuevoRegistro({ ...nuevoRegistro, id_tratamiento: data.id_tratamiento });
       setModalTratamiento(false);
       setNuevoTratamiento({ descripcion: '', medicamento: '', dosis: '', duracion: '' });
@@ -315,9 +294,9 @@ function HistorialMedicoPersonal() {
 
   // Filtrar mascotas por búsqueda
   const mascotasFiltradas = mascotas.filter(m => 
-    m.nombre_mascota.toLowerCase().includes(busqueda.toLowerCase()) ||
-    m.cliente?.nombre_cliente.toLowerCase().includes(busqueda.toLowerCase()) ||
-    m.especie.toLowerCase().includes(busqueda.toLowerCase())
+    m.nombre_mascota?.toLowerCase().includes(busqueda.toLowerCase()) ||
+    m.ci_cliente?.toLowerCase().includes(busqueda.toLowerCase()) ||
+    m.especie?.toLowerCase().includes(busqueda.toLowerCase())
   );
 
   if (loading && !ci_personal) {
@@ -352,15 +331,19 @@ function HistorialMedicoPersonal() {
         <div className="alert alert-success">{alertaExito}</div>
       )}
 
+      {error && (
+        <div className="alert alert-error" role="alert">❌ {error}</div>
+      )}
+
       <div className="historial-container">
         {/* Panel izquierdo: Lista de mascotas */}
         <div className="panel-mascotas">
           <div className="panel-header">
-            <h2>🐾 Mis Pacientes</h2>
+            <h2>🐾 Mascotas registradas</h2>
             <div className="busqueda-mascotas">
               <input
                 type="text"
-                placeholder="Buscar por nombre, dueño o especie..."
+                placeholder="Buscar por nombre, CI de cliente o especie..."
                 value={busqueda}
                 onChange={(e) => setBusqueda(e.target.value)}
                 className="input-busqueda"
@@ -387,9 +370,20 @@ function HistorialMedicoPersonal() {
                     <h3>{mascota.nombre_mascota}</h3>
                     <p className="mascota-especie">{mascota.especie} • {mascota.raza}</p>
                     <p className="mascota-dueno">
-                      👤 {mascota.cliente?.nombre_cliente} {mascota.cliente?.primer_apellido}
+                      👤 Cliente: {mascota.ci_cliente || 'No especificado'}
                     </p>
                   </div>
+                  <button
+                    type="button"
+                    className="mascota-crear-registro"
+                    onClick={(event) => {
+                      event.stopPropagation();
+                      abrirModalNuevo(mascota);
+                    }}
+                    aria-label={`Crear historial médico para ${mascota.nombre_mascota}`}
+                  >
+                    + Historial
+                  </button>
                 </div>
               ))
             )}
@@ -423,7 +417,7 @@ function HistorialMedicoPersonal() {
                     <strong>Peso:</strong> {mascotaSeleccionada.peso} kg
                   </div>
                   <div className="dato-item">
-                    <strong>Sexo:</strong> {mascotaSeleccionada.sexo}
+                    <strong>Sexo:</strong> {mascotaSeleccionada.genero_mascota || mascotaSeleccionada.sexo || 'No especificado'}
                   </div>
                 </div>
                 <button className="btn-nuevo-registro" onClick={abrirModalNuevo}>
@@ -453,18 +447,13 @@ function HistorialMedicoPersonal() {
 
                       {historial.historial_medico_detalle?.map(detalle => (
                         <div
-                          key={detalle.id_detalle}
+                          key={detalle.id_detalle_historial}
                           className="registro-card"
                           onClick={() => abrirDetalle(detalle)}
                         >
                           <div className="registro-icono">🩺</div>
                           <div className="registro-contenido">
                             <h4>{detalle.diagnostico?.descripcion || 'Sin diagnóstico'}</h4>
-                            {detalle.servicio && (
-                              <p className="registro-servicio">
-                                🏥 {detalle.servicio.nombre_servicio}
-                              </p>
-                            )}
                             {detalle.tratamiento && (
                               <p className="registro-tratamiento">
                                 💊 {detalle.tratamiento.medicamento}
@@ -501,15 +490,6 @@ function HistorialMedicoPersonal() {
                 <p>{detalleSeleccionado.diagnostico?.descripcion || 'No especificado'}</p>
               </div>
 
-              {detalleSeleccionado.servicio && (
-                <div className="detalle-section">
-                  <h3>🏥 Servicio Realizado</h3>
-                  <p><strong>Nombre:</strong> {detalleSeleccionado.servicio.nombre_servicio}</p>
-                  <p><strong>Descripción:</strong> {detalleSeleccionado.servicio.descripcion}</p>
-                  <p><strong>Precio:</strong> S/. {detalleSeleccionado.servicio.precio}</p>
-                </div>
-              )}
-
               {detalleSeleccionado.tratamiento && (
                 <div className="detalle-section">
                   <h3>💊 Tratamiento</h3>
@@ -538,6 +518,9 @@ function HistorialMedicoPersonal() {
               <button className="btn-cerrar" onClick={() => setModalNuevo(false)}>×</button>
             </div>
             <div className="modal-body">
+              <p className="ids-historial-ayuda">
+                Los IDs se generan automáticamente. Selecciona un diagnóstico y, si corresponde, un tratamiento del catálogo.
+              </p>
               <div className="form-grupo">
                 <label>🔬 Diagnóstico *</label>
                 <div className="input-con-boton">
@@ -545,6 +528,7 @@ function HistorialMedicoPersonal() {
                     value={nuevoRegistro.id_diagnostico}
                     onChange={(e) => setNuevoRegistro({ ...nuevoRegistro, id_diagnostico: e.target.value })}
                     className="select-filtro"
+                    required
                   >
                     <option value="">Seleccionar diagnóstico...</option>
                     {diagnosticos.map(d => (
@@ -553,26 +537,10 @@ function HistorialMedicoPersonal() {
                       </option>
                     ))}
                   </select>
-                  <button className="btn-agregar-rapido" onClick={() => setModalDiagnostico(true)}>
+                  <button type="button" className="btn-agregar-rapido" onClick={() => setModalDiagnostico(true)} aria-label="Crear diagnóstico">
                     ➕
                   </button>
                 </div>
-              </div>
-
-              <div className="form-grupo">
-                <label>🏥 Servicio (Opcional)</label>
-                <select
-                  value={nuevoRegistro.id_servicio}
-                  onChange={(e) => setNuevoRegistro({ ...nuevoRegistro, id_servicio: e.target.value })}
-                  className="select-filtro"
-                >
-                  <option value="">Seleccionar servicio...</option>
-                  {servicios.map(s => (
-                    <option key={s.id_servicio} value={s.id_servicio}>
-                      {s.nombre_servicio} - S/. {s.precio}
-                    </option>
-                  ))}
-                </select>
               </div>
 
               <div className="form-grupo">
@@ -590,7 +558,7 @@ function HistorialMedicoPersonal() {
                       </option>
                     ))}
                   </select>
-                  <button className="btn-agregar-rapido" onClick={() => setModalTratamiento(true)}>
+                  <button type="button" className="btn-agregar-rapido" onClick={() => setModalTratamiento(true)} aria-label="Crear tratamiento">
                     ➕
                   </button>
                 </div>

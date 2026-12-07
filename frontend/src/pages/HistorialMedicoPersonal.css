@@ -119,6 +119,28 @@
   overflow: hidden;
 }
 
+.mascota-crear-registro {
+  flex-shrink: 0;
+  padding: 0.6rem 0.75rem;
+  border: 1px solid #5DADE2;
+  border-radius: 0.7rem;
+  background: white;
+  color: #287db4;
+  font-size: 0.85rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.mascota-crear-registro:hover {
+  background: #5DADE2;
+  color: white;
+}
+
+.mascota-item.activa .mascota-crear-registro {
+  border-color: white;
+}
+
 .mascota-info-item h3 {
   font-size: 1.1rem;
   font-weight: 700;
@@ -655,6 +677,21 @@
   border: 2px solid #6DD5B0;
 }
 
+.alert-error {
+  background: #FFE5E5;
+  color: #990000;
+  border: 2px solid #FF8B94;
+}
+
+.ids-historial-ayuda {
+  margin: 0 0 1.25rem;
+  padding: 0.85rem 1rem;
+  border-radius: 0.75rem;
+  background: #F0F9FF;
+  color: #426579;
+  line-height: 1.5;
+}
+
 /* ==================== LOADING & ERROR ==================== */
 .historial-loading,
 .historial-error {
@@ -720,6 +757,14 @@
 @media (max-width: 1200px) {
   .historial-container {
     grid-template-columns: 1fr;
+  }
+
+  .mascota-item {
+    flex-wrap: wrap;
+  }
+
+  .mascota-crear-registro {
+    width: 100%;
   }
 
   .panel-mascotas {

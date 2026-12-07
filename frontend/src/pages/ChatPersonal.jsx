@@ -1,301 +1,350 @@
-import { useState, useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { supabase } from '../lib/supabaseClient';
-import { useNavigate } from 'react-router-dom';
 import './ChatPersonal.css';
 
-function ChatPersonal() {
+const ATTACHMENT_BUCKET = 'chat-archivos';
+const ALLOWED_FILE_TYPES = [
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'image/gif',
+  'image/avif',
+  'application/pdf',
+  'application/msword',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'text/plain',
+];
+
+function ChatPersonal({ userRole }) {
+  const location = useLocation();
   const navigate = useNavigate();
   const messagesEndRef = useRef(null);
+  const attachmentInputRef = useRef(null);
+  const handledDeepLinkRef = useRef(null);
   const [loading, setLoading] = useState(true);
-  const [error, setError] = useState(null);
-  const [ci_personal, setCiPersonal] = useState(null);
-
-  // Estados para chat
+  const [enviando, setEnviando] = useState(false);
+  const [error, setError] = useState('');
+  const [chatUserId, setChatUserId] = useState(null);
   const [conversaciones, setConversaciones] = useState([]);
   const [conversacionActiva, setConversacionActiva] = useState(null);
   const [mensajes, setMensajes] = useState([]);
   const [nuevoMensaje, setNuevoMensaje] = useState('');
-  const [busquedaPersonal, setBusquedaPersonal] = useState('');
-  const [personalDisponible, setPersonalDisponible] = useState([]);
+  const [archivoAdjunto, setArchivoAdjunto] = useState(null);
+  const [busquedaContactos, setBusquedaContactos] = useState('');
+  const [contactos, setContactos] = useState([]);
   const [modalNuevoChat, setModalNuevoChat] = useState(false);
 
-  // Verificar autenticación
   useEffect(() => {
-    verificarAutenticacion();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+    let active = true;
 
-  // Actualizar mensajes automáticamente
-  useEffect(() => {
-    if (conversacionActiva) {
-      const interval = setInterval(() => {
-        cargarMensajes(conversacionActiva.id_conversacion);
-      }, 3000); // Actualizar cada 3 segundos
+    if (!userRole) return undefined;
 
-      return () => clearInterval(interval);
+    async function initializeChat() {
+      try {
+        setLoading(true);
+        const { data: { user }, error: authError } = await supabase.auth.getUser();
+        if (authError) throw authError;
+        if (!user) throw new Error('Debes iniciar sesión para acceder al chat.');
+
+        const role = userRole.toLowerCase().trim();
+        if (!['cliente', 'personal'].includes(role)) {
+          throw new Error('El chat está disponible para clientes y personal.');
+        }
+
+        const table = role === 'personal' ? 'personal' : 'cliente';
+        const idColumn = role === 'personal' ? 'ci_personal' : 'ci_cliente';
+        const { data: profile, error: profileError } = await supabase
+          .from(table)
+          .select(idColumn)
+          .eq('user_id', user.id)
+          .maybeSingle();
+
+        if (profileError) throw profileError;
+        if (!profile) throw new Error('No se encontró el perfil asociado a esta cuenta.');
+
+        const { data: contactRows, error: contactsError } = await supabase
+          .rpc('get_chat_contacts');
+        if (contactsError) throw contactsError;
+
+        if (!active) return;
+        setChatUserId(user.id);
+        const normalizedContacts = (contactRows || []).map((contact) => ({
+          ...contact,
+          nombre: contact.display_name || 'Usuario',
+          apellidos: '',
+          cargo: contact.detail || (contact.contact_role === 'personal' ? 'Personal' : 'Cliente'),
+        }));
+        setContactos(normalizedContacts);
+        await cargarConversaciones(user.id, normalizedContacts, () => active);
+      } catch (initializeError) {
+        console.error('Error al iniciar el chat:', initializeError);
+        if (active) setError(initializeError.message || 'No se pudo cargar el chat.');
+      } finally {
+        if (active) setLoading(false);
+      }
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [conversacionActiva]);
 
-  // Scroll al final de mensajes
+    initializeChat();
+    return () => {
+      active = false;
+    };
+    // Load the user once when this route mounts.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [userRole]);
+
   useEffect(() => {
-    scrollToBottom();
+    if (!chatUserId) return undefined;
+
+    const intervalId = window.setInterval(() => {
+      cargarConversaciones(chatUserId, contactos);
+      if (conversacionActiva) cargarMensajes(conversacionActiva.id_conversacion);
+    }, 3000);
+
+    return () => window.clearInterval(intervalId);
+    // Poll against current conversation and contacts.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [chatUserId, conversacionActiva?.id_conversacion, contactos]);
+
+  useEffect(() => {
+    setArchivoAdjunto(null);
+    if (attachmentInputRef.current) attachmentInputRef.current.value = '';
+  }, [conversacionActiva?.id_conversacion]);
+
+  useEffect(() => {
+    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [mensajes]);
 
-  const scrollToBottom = () => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  };
-
-  const verificarAutenticacion = async () => {
+  const cargarConversaciones = async (userId, availableContacts = contactos, active) => {
     try {
-      const { data: { user }, error: authError } = await supabase.auth.getUser();
-      
-      if (authError || !user) {
-        setError('Debes iniciar sesión para acceder a esta sección');
-        setLoading(false);
-        return;
-      }
+      const { data, error: queryError } = await supabase
+        .from('chat_conversations')
+        .select('*')
+        .or(`participant1_user_id.eq.${userId},participant2_user_id.eq.${userId}`)
+        .order('last_message_at', { ascending: false, nullsFirst: false });
 
-      const { data: personalData, error: personalError } = await supabase
-        .from('personal')
-        .select('ci_personal, nombre, apellidos, cargo')
-        .eq('user_id', user.id)
-        .single();
+      if (queryError) throw queryError;
 
-      if (personalError || !personalData) {
-        setError('No se encontró el perfil del personal');
-        setLoading(false);
-        return;
-      }
+      const contactByUserId = new Map(availableContacts.map((contact) => [contact.user_id, contact]));
+      const processed = (data || []).map((conversation) => {
+        const isParticipant1 = conversation.participant1_user_id === userId;
+        const otherUserId = isParticipant1
+          ? conversation.participant2_user_id
+          : conversation.participant1_user_id;
 
-      setCiPersonal(personalData.ci_personal);
-      await cargarConversaciones(personalData.ci_personal);
-      await cargarPersonalDisponible(personalData.ci_personal);
-    } catch (err) {
-      console.error('Error al verificar autenticación:', err);
-      setError('Error al cargar los datos del usuario');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  // Cargar conversaciones del usuario
-  const cargarConversaciones = async (ci) => {
-    try {
-      // Buscar conversaciones donde el usuario es participante1 o participante2
-      const { data, error } = await supabase
-        .from('conversaciones_personal')
-        .select(`
-          *,
-          participante1:personal!conversaciones_personal_ci_participante1_fkey(ci_personal, nombre, apellidos, cargo),
-          participante2:personal!conversaciones_personal_ci_participante2_fkey(ci_personal, nombre, apellidos, cargo)
-        `)
-        .or(`ci_participante1.eq.${ci},ci_participante2.eq.${ci}`)
-        .order('fecha_ultimo_mensaje', { ascending: false });
-
-      if (error) throw error;
-
-      // Procesar conversaciones para identificar al otro participante
-      const conversacionesProcesadas = data.map(conv => {
-        const esParticipante1 = conv.ci_participante1 === ci;
-        const otroParticipante = esParticipante1 ? conv.participante2 : conv.participante1;
-        
         return {
-          ...conv,
-          otroParticipante,
-          mensajesNoLeidos: esParticipante1 ? conv.no_leidos_p1 : conv.no_leidos_p2
+          ...conversation,
+          id_conversacion: conversation.id,
+          otroParticipante: contactByUserId.get(otherUserId) || {
+            user_id: otherUserId,
+            nombre: 'Cuenta VetCare',
+            apellidos: '',
+            cargo: '',
+            contact_role: 'unknown',
+          },
+          mensajesNoLeidos: Number(isParticipant1 ? conversation.unread_p1 : conversation.unread_p2) || 0,
+          fecha_ultimo_mensaje: conversation.last_message_at,
         };
       });
 
-      setConversaciones(conversacionesProcesadas);
-    } catch (err) {
-      console.error('Error al cargar conversaciones:', err);
+      if (!active || active()) setConversaciones(processed);
+      return processed;
+    } catch (loadError) {
+      console.error('Error al cargar conversaciones:', loadError);
+      if (!active || active()) setError('No se pudieron cargar las conversaciones.');
+      return [];
     }
   };
 
-  // Cargar personal disponible para nuevo chat
-  const cargarPersonalDisponible = async (ci) => {
+  const cargarMensajes = async (conversationId) => {
     try {
-      const { data, error } = await supabase
-        .from('personal')
-        .select('ci_personal, nombre, apellidos, cargo')
-        .neq('ci_personal', ci)
-        .order('nombre');
+      const { data, error: messagesError } = await supabase
+        .from('chat_messages')
+        .select('*')
+        .eq('conversation_id', conversationId)
+        .order('created_at', { ascending: true });
 
-      if (error) throw error;
-      setPersonalDisponible(data || []);
-    } catch (err) {
-      console.error('Error al cargar personal:', err);
+      if (messagesError) throw messagesError;
+
+      const rows = data || [];
+      const attachments = rows.filter((message) => message.attachment_path);
+      let urlByPath = new Map();
+
+      if (attachments.length) {
+        const { data: signedUrls, error: signedUrlError } = await supabase.storage
+          .from(ATTACHMENT_BUCKET)
+          .createSignedUrls(attachments.map((message) => message.attachment_path), 3600);
+
+        if (signedUrlError) throw signedUrlError;
+        if ((signedUrls || []).some((item) => !item.signedUrl)) {
+          throw new Error('No se pudo generar un enlace seguro para un archivo adjunto.');
+        }
+        urlByPath = new Map((signedUrls || []).map((item) => [item.path, item.signedUrl]));
+      }
+
+      setMensajes(rows.map((message) => ({
+        ...message,
+        id_mensaje: message.id,
+        ci_remitente: message.sender_user_id,
+        mensaje: message.body,
+        fecha_envio: message.created_at,
+        archivo_path: message.attachment_path,
+        archivo_nombre: message.attachment_name,
+        archivo_tipo: message.attachment_type,
+        archivo_tamano: message.attachment_size,
+        archivo_url: message.attachment_path ? urlByPath.get(message.attachment_path) : null,
+      })));
+
+      const { error: readError } = await supabase.rpc('mark_chat_messages_read', {
+        p_conversation_id: conversationId,
+      });
+      if (readError) throw readError;
+      setConversaciones((current) => current.map((conversation) => (
+        conversation.id_conversacion === conversationId
+          ? { ...conversation, mensajesNoLeidos: 0 }
+          : conversation
+      )));
+    } catch (loadError) {
+      console.error('Error al cargar mensajes:', loadError);
     }
   };
 
-  // Cargar mensajes de una conversación
-  const cargarMensajes = async (idConversacion) => {
-    try {
-      const { data, error } = await supabase
-        .from('mensajes_personal')
-        .select(`
-          *,
-          remitente:personal!mensajes_personal_ci_remitente_fkey(ci_personal, nombre, apellidos)
-        `)
-        .eq('id_conversacion', idConversacion)
-        .order('fecha_envio', { ascending: true });
+  useEffect(() => {
+    const requestedConversationId = location.state?.conversationId;
+    if (!requestedConversationId || !chatUserId || loading
+      || handledDeepLinkRef.current === requestedConversationId) return;
 
-      if (error) throw error;
-
-      setMensajes(data || []);
-
-      // Marcar como leídos los mensajes del otro usuario
-      await marcarMensajesComoLeidos(idConversacion);
-    } catch (err) {
-      console.error('Error al cargar mensajes:', err);
+    const conversation = conversaciones.find((item) => item.id === requestedConversationId);
+    if (!conversation) {
+      handledDeepLinkRef.current = requestedConversationId;
+      setError('No se pudo encontrar la conversación solicitada.');
+      return;
     }
-  };
 
-  // Marcar mensajes como leídos
-  const marcarMensajesComoLeidos = async (idConversacion) => {
-    try {
-      const conversacion = conversaciones.find(c => c.id_conversacion === idConversacion);
-      if (!conversacion) return;
+    handledDeepLinkRef.current = requestedConversationId;
+    setConversacionActiva(conversation);
+    cargarMensajes(conversation.id);
+    // Load the conversation once when navigation includes a conversation id.
+  }, [chatUserId, conversaciones, loading, location.state?.conversationId]);
 
-      const esParticipante1 = conversacion.ci_participante1 === ci_personal;
-      const campoNoLeidos = esParticipante1 ? 'no_leidos_p1' : 'no_leidos_p2';
+  const seleccionarArchivo = (event) => {
+    const file = event.target.files?.[0] || null;
+    if (!file) return;
 
-      await supabase
-        .from('conversaciones_personal')
-        .update({ [campoNoLeidos]: 0 })
-        .eq('id_conversacion', idConversacion);
-
-      // Actualizar estado local
-      setConversaciones(prev => 
-        prev.map(c => 
-          c.id_conversacion === idConversacion 
-            ? { ...c, mensajesNoLeidos: 0 }
-            : c
-        )
-      );
-    } catch (err) {
-      console.error('Error al marcar mensajes como leídos:', err);
+    if (!ALLOWED_FILE_TYPES.includes(file.type)) {
+      alert('Tipo de archivo no permitido. Usa una imagen, PDF, DOC, DOCX o TXT.');
+      event.target.value = '';
+      return;
     }
+    if (file.size > 20 * 1024 * 1024) {
+      alert('El archivo no puede superar los 20 MB.');
+      event.target.value = '';
+      return;
+    }
+    setArchivoAdjunto(file);
   };
 
-  // Seleccionar conversación
-  const seleccionarConversacion = async (conversacion) => {
-    setConversacionActiva(conversacion);
-    await cargarMensajes(conversacion.id_conversacion);
-  };
+  const enviarMensaje = async (event) => {
+    event.preventDefault();
+    const text = nuevoMensaje.trim();
+    if ((!text && !archivoAdjunto) || !conversacionActiva || enviando) return;
 
-  // Enviar mensaje
-  const enviarMensaje = async (e) => {
-    e.preventDefault();
-    
-    if (!nuevoMensaje.trim() || !conversacionActiva) return;
-
+    setEnviando(true);
     try {
-      // Insertar mensaje
-      const { error: msgError } = await supabase
-        .from('mensajes_personal')
-        .insert({
-          id_conversacion: conversacionActiva.id_conversacion,
-          ci_remitente: ci_personal,
-          mensaje: nuevoMensaje.trim()
-        });
+      let attachmentPath = null;
+      if (archivoAdjunto) {
+        const extension = archivoAdjunto.name.includes('.')
+          ? archivoAdjunto.name.split('.').pop().replace(/[^a-zA-Z0-9]/g, '')
+          : 'file';
+        const filePath = `chat/${conversacionActiva.id}/${crypto.randomUUID()}.${extension}`;
+        const { error: uploadError } = await supabase.storage
+          .from(ATTACHMENT_BUCKET)
+          .upload(filePath, archivoAdjunto, {
+            contentType: archivoAdjunto.type,
+            upsert: false,
+          });
+        if (uploadError) throw uploadError;
+        attachmentPath = filePath;
+      }
 
-      if (msgError) throw msgError;
+      const { error: sendError } = await supabase.rpc('send_chat_message', {
+        p_conversation_id: conversacionActiva.id,
+        p_body: text || (archivoAdjunto ? 'Archivo adjunto' : ''),
+        p_attachment_path: attachmentPath,
+        p_attachment_name: archivoAdjunto?.name || null,
+        p_attachment_type: archivoAdjunto?.type || null,
+        p_attachment_size: archivoAdjunto?.size || null,
+      });
 
-      // Actualizar conversación
-      const esParticipante1 = conversacionActiva.ci_participante1 === ci_personal;
-      const campoNoLeidos = esParticipante1 ? 'no_leidos_p2' : 'no_leidos_p1';
-
-      await supabase
-        .from('conversaciones_personal')
-        .update({
-          fecha_ultimo_mensaje: new Date().toISOString(),
-          [campoNoLeidos]: supabase.raw(`${campoNoLeidos} + 1`)
-        })
-        .eq('id_conversacion', conversacionActiva.id_conversacion);
+      if (sendError) throw sendError;
 
       setNuevoMensaje('');
-      await cargarMensajes(conversacionActiva.id_conversacion);
-      await cargarConversaciones(ci_personal);
-    } catch (err) {
-      console.error('Error al enviar mensaje:', err);
-      alert('Error al enviar el mensaje');
+      setArchivoAdjunto(null);
+      if (attachmentInputRef.current) attachmentInputRef.current.value = '';
+      await cargarMensajes(conversacionActiva.id);
+      await cargarConversaciones(chatUserId);
+    } catch (sendError) {
+      console.error('Error al enviar mensaje:', sendError);
+      alert(`Error al enviar el mensaje: ${sendError.message}`);
+    } finally {
+      setEnviando(false);
     }
   };
 
-  // Iniciar nueva conversación
-  const iniciarConversacion = async (otroPersonal) => {
+  const iniciarConversacion = async (contact) => {
     try {
-      // Verificar si ya existe una conversación
-      const conversacionExistente = conversaciones.find(c => 
-        c.otroParticipante.ci_personal === otroPersonal.ci_personal
+      const existing = conversaciones.find(
+        (conversation) => conversation.otroParticipante.user_id === contact.user_id
       );
-
-      if (conversacionExistente) {
+      if (existing) {
         setModalNuevoChat(false);
-        seleccionarConversacion(conversacionExistente);
+        setConversacionActiva(existing);
+        await cargarMensajes(existing.id);
         return;
       }
 
-      // Crear nueva conversación
-      const { data, error } = await supabase
-        .from('conversaciones_personal')
-        .insert({
-          ci_participante1: ci_personal,
-          ci_participante2: otroPersonal.ci_personal
-        })
-        .select()
-        .single();
+      const { data: conversationId, error: createError } = await supabase.rpc(
+        'get_or_create_chat_conversation',
+        { p_other_user_id: contact.user_id }
+      );
+      if (createError) throw createError;
 
-      if (error) throw error;
+      const updated = await cargarConversaciones(chatUserId);
+      const conversation = updated.find((item) => item.id === conversationId);
+      if (!conversation) throw new Error('No se pudo cargar la conversación creada.');
 
       setModalNuevoChat(false);
-      await cargarConversaciones(ci_personal);
-
-      // Seleccionar la nueva conversación
-      const nuevaConv = {
-        ...data,
-        otroParticipante: otroPersonal,
-        mensajesNoLeidos: 0
-      };
-      setConversacionActiva(nuevaConv);
+      setConversacionActiva(conversation);
       setMensajes([]);
-    } catch (err) {
-      console.error('Error al crear conversación:', err);
-      alert('Error al iniciar la conversación');
+    } catch (createError) {
+      console.error('Error al iniciar conversación:', createError);
+      alert(`No se pudo iniciar el chat: ${createError.message}`);
     }
   };
 
-  // Formatear fecha
-  const formatearFecha = (fecha) => {
-    const date = new Date(fecha);
-    const hoy = new Date();
-    const ayer = new Date(hoy);
-    ayer.setDate(hoy.getDate() - 1);
-
-    const esHoy = date.toDateString() === hoy.toDateString();
-    const esAyer = date.toDateString() === ayer.toDateString();
-
-    if (esHoy) {
+  const formatDate = (value) => {
+    if (!value) return '';
+    const date = new Date(value);
+    const today = new Date();
+    const yesterday = new Date(today);
+    yesterday.setDate(today.getDate() - 1);
+    if (date.toDateString() === today.toDateString()) {
       return date.toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' });
-    } else if (esAyer) {
-      return 'Ayer';
-    } else {
-      return date.toLocaleDateString('es-ES', { day: '2-digit', month: '2-digit' });
     }
+    if (date.toDateString() === yesterday.toDateString()) return 'Ayer';
+    return date.toLocaleDateString('es-ES', { day: '2-digit', month: '2-digit' });
   };
 
-  // Filtrar personal
-  const personalFiltrado = personalDisponible.filter(p =>
-    `${p.nombre} ${p.apellidos}`.toLowerCase().includes(busquedaPersonal.toLowerCase()) ||
-    p.cargo.toLowerCase().includes(busquedaPersonal.toLowerCase())
-  );
+  const contactosFiltrados = contactos.filter((contact) => (
+    `${contact.nombre} ${contact.apellidos} ${contact.cargo}`
+      .toLocaleLowerCase('es')
+      .includes(busquedaContactos.toLocaleLowerCase('es'))
+  ));
 
   if (loading) {
     return (
       <div className="chat-loading">
-        <div className="loader"></div>
+        <div className="loader" />
         <p>Cargando chat...</p>
       </div>
     );
@@ -304,36 +353,38 @@ function ChatPersonal() {
   if (error) {
     return (
       <div className="chat-error">
-        <p>❌ {error}</p>
-        <button onClick={() => navigate('/dashboard-personal')} className="btn-volver">
-          Volver al Dashboard
+        <p role="alert">❌ {error}</p>
+        <button onClick={() => navigate('/dashboard')} className="btn-volver">
+          Volver
         </button>
       </div>
     );
   }
 
+  const getInitials = (contact) => (
+    `${contact.nombre?.[0] || ''}${contact.apellidos?.[0] || ''}` || 'V'
+  );
+
   return (
     <div className="chat-personal">
       <div className="chat-header-top">
         <div>
-          <h1>💬 Chat Personal</h1>
-          <p className="subtitle">Comunicación interna del equipo</p>
+          <h1>💬 Chat VetCare</h1>
+          <p className="subtitle">Conversa con clientes y personal</p>
         </div>
-        <button onClick={() => navigate('/dashboard-personal')} className="btn-volver">
+        <button onClick={() => navigate(userRole?.toLowerCase() === 'personal' ? '/dashboard-personal' : '/dashboard')} className="btn-volver">
           ← Volver
         </button>
       </div>
 
-      <div className="chat-container">
-        {/* SIDEBAR - Lista de conversaciones */}
+      <div className={`chat-container ${conversacionActiva ? 'chat-conversation-selected' : ''}`}>
         <div className="chat-sidebar">
           <div className="sidebar-header">
             <h2>Conversaciones</h2>
-            <button onClick={() => setModalNuevoChat(true)} className="btn-nuevo-chat">
+            <button onClick={() => setModalNuevoChat(true)} className="btn-nuevo-chat" aria-label="Iniciar chat">
               +
             </button>
           </div>
-
           <div className="conversaciones-lista">
             {conversaciones.length === 0 ? (
               <div className="no-conversaciones">
@@ -343,99 +394,153 @@ function ChatPersonal() {
                   Iniciar chat
                 </button>
               </div>
-            ) : (
-              conversaciones.map(conv => (
-                <div
-                  key={conv.id_conversacion}
-                  className={`conversacion-item ${conversacionActiva?.id_conversacion === conv.id_conversacion ? 'activa' : ''}`}
-                  onClick={() => seleccionarConversacion(conv)}
-                >
-                  <div className="avatar">
-                    {conv.otroParticipante.nombre.charAt(0)}
-                    {conv.otroParticipante.apellidos.charAt(0)}
-                  </div>
-                  <div className="conversacion-info">
-                    <div className="conversacion-nombre">
-                      {conv.otroParticipante.nombre} {conv.otroParticipante.apellidos}
-                      {conv.mensajesNoLeidos > 0 && (
-                        <span className="badge-no-leidos">{conv.mensajesNoLeidos}</span>
-                      )}
-                    </div>
-                    <div className="conversacion-cargo">{conv.otroParticipante.cargo}</div>
-                  </div>
-                  <div className="conversacion-fecha">
-                    {formatearFecha(conv.fecha_ultimo_mensaje)}
-                  </div>
-                </div>
-              ))
-            )}
+            ) : conversaciones.map((conversation) => (
+              <button
+                type="button"
+                key={conversation.id}
+                className={`conversacion-item ${conversacionActiva?.id === conversation.id ? 'activa' : ''}`}
+                onClick={() => {
+                  setConversacionActiva(conversation);
+                  cargarMensajes(conversation.id);
+                }}
+              >
+                <span className="avatar">{getInitials(conversation.otroParticipante)}</span>
+                <span className="conversacion-info">
+                  <span className="conversacion-nombre">
+                    {conversation.otroParticipante.nombre} {conversation.otroParticipante.apellidos}
+                    {conversation.mensajesNoLeidos > 0 && (
+                      <span className="badge-no-leidos">{conversation.mensajesNoLeidos}</span>
+                    )}
+                  </span>
+                  <span className="conversacion-cargo">{conversation.otroParticipante.cargo}</span>
+                </span>
+                <span className="conversacion-fecha">{formatDate(conversation.fecha_ultimo_mensaje)}</span>
+              </button>
+            ))}
           </div>
         </div>
 
-        {/* AREA DE CHAT */}
         <div className="chat-area">
           {conversacionActiva ? (
             <>
               <div className="chat-header-conversacion">
+                <button
+                  type="button"
+                  className="btn-chat-back"
+                  onClick={() => setConversacionActiva(null)}
+                >
+                  ← Chats
+                </button>
                 <div className="chat-destinatario">
-                  <div className="avatar-grande">
-                    {conversacionActiva.otroParticipante.nombre.charAt(0)}
-                    {conversacionActiva.otroParticipante.apellidos.charAt(0)}
-                  </div>
+                  <div className="avatar-grande">{getInitials(conversacionActiva.otroParticipante)}</div>
                   <div>
-                    <h3>
-                      {conversacionActiva.otroParticipante.nombre} {conversacionActiva.otroParticipante.apellidos}
-                    </h3>
+                    <h3>{conversacionActiva.otroParticipante.nombre} {conversacionActiva.otroParticipante.apellidos}</h3>
                     <p className="cargo-destinatario">{conversacionActiva.otroParticipante.cargo}</p>
                   </div>
                 </div>
               </div>
-
               <div className="mensajes-container">
                 {mensajes.length === 0 ? (
                   <div className="no-mensajes">
                     <p>💬</p>
                     <p>Inicia la conversación enviando un mensaje</p>
                   </div>
-                ) : (
-                  mensajes.map(mensaje => {
-                    const esMio = mensaje.ci_remitente === ci_personal;
-                    return (
-                      <div key={mensaje.id_mensaje} className={`mensaje ${esMio ? 'mio' : 'otro'}`}>
-                        <div className="mensaje-contenido">
-                          <p>{mensaje.mensaje}</p>
-                          <span className="mensaje-hora">
-                            {new Date(mensaje.fecha_envio).toLocaleTimeString('es-ES', { 
-                              hour: '2-digit', 
-                              minute: '2-digit' 
-                            })}
-                          </span>
-                        </div>
+                ) : mensajes.map((message) => {
+                  const isMine = message.sender_user_id === chatUserId;
+                  return (
+                    <div key={message.id} className={`mensaje ${isMine ? 'mio' : 'otro'}`}>
+                      <div className="mensaje-contenido">
+                        {message.body && <p>{message.body}</p>}
+                        {message.archivo_url && (
+                          message.attachment_type?.startsWith('image/') ? (
+                            <a className="mensaje-imagen-enlace" href={message.archivo_url} target="_blank" rel="noreferrer">
+                              <img src={message.archivo_url} alt={message.attachment_name || 'Imagen adjunta'} />
+                              <span>{message.attachment_name}</span>
+                            </a>
+                          ) : (
+                            <a
+                              className="mensaje-documento-enlace"
+                              href={message.archivo_url}
+                              target="_blank"
+                              rel="noreferrer"
+                              download={message.attachment_name}
+                            >
+                              📄 {message.attachment_name}
+                              {message.attachment_size
+                                ? ` (${(message.attachment_size / (1024 * 1024)).toFixed(2)} MB)`
+                                : ''}
+                            </a>
+                          )
+                        )}
+                        <span className="mensaje-hora">
+                          {new Date(message.created_at).toLocaleTimeString('es-ES', {
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })}
+                        </span>
                       </div>
-                    );
-                  })
-                )}
+                    </div>
+                  );
+                })}
                 <div ref={messagesEndRef} />
               </div>
-
               <form onSubmit={enviarMensaje} className="mensaje-input-container">
+                <input
+                  ref={attachmentInputRef}
+                  type="file"
+                  accept="image/jpeg,image/png,image/webp,image/gif,image/avif,.pdf,.doc,.docx,.txt"
+                  onChange={seleccionarArchivo}
+                  className="mensaje-archivo-input"
+                  aria-label="Adjuntar imagen o documento"
+                  disabled={enviando}
+                />
+                <button
+                  type="button"
+                  className="btn-adjuntar"
+                  onClick={() => attachmentInputRef.current?.click()}
+                  aria-label="Adjuntar imagen o documento"
+                  title="Adjuntar imagen o documento"
+                  disabled={enviando}
+                >
+                  📎
+                </button>
                 <input
                   type="text"
                   value={nuevoMensaje}
-                  onChange={(e) => setNuevoMensaje(e.target.value)}
+                  onChange={(event) => setNuevoMensaje(event.target.value)}
                   placeholder="Escribe un mensaje..."
                   className="mensaje-input"
+                  disabled={enviando}
                 />
-                <button type="submit" disabled={!nuevoMensaje.trim()} className="btn-enviar">
-                  ➤
+                <button
+                  type="submit"
+                  disabled={(!nuevoMensaje.trim() && !archivoAdjunto) || enviando}
+                  className="btn-enviar"
+                >
+                  {enviando ? '…' : '➤'}
                 </button>
               </form>
+              {archivoAdjunto && (
+                <div className="mensaje-archivo-seleccionado">
+                  <span>{archivoAdjunto.name}</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setArchivoAdjunto(null);
+                      if (attachmentInputRef.current) attachmentInputRef.current.value = '';
+                    }}
+                    disabled={enviando}
+                  >
+                    Quitar
+                  </button>
+                </div>
+              )}
             </>
           ) : (
             <div className="no-conversacion-seleccionada">
               <div className="icono-chat-grande">💬</div>
               <h2>Selecciona una conversación</h2>
-              <p>Elige un contacto de la izquierda o inicia un nuevo chat</p>
+              <p>Elige un contacto o inicia un nuevo chat</p>
               <button onClick={() => setModalNuevoChat(true)} className="btn-nuevo-chat-grande">
                 + Nuevo Chat
               </button>
@@ -444,52 +549,44 @@ function ChatPersonal() {
         </div>
       </div>
 
-      {/* MODAL NUEVO CHAT */}
       {modalNuevoChat && (
         <div className="modal-overlay" onClick={() => setModalNuevoChat(false)}>
-          <div className="modal-content" onClick={(e) => e.stopPropagation()}>
+          <div className="modal-content" onClick={(event) => event.stopPropagation()}>
             <div className="modal-header">
               <h2>Nuevo Chat</h2>
-              <button onClick={() => setModalNuevoChat(false)} className="btn-cerrar">
+              <button onClick={() => setModalNuevoChat(false)} className="btn-cerrar" aria-label="Cerrar">
                 ×
               </button>
             </div>
-
             <div className="modal-body">
               <div className="form-grupo">
-                <label>Buscar personal</label>
+                <label htmlFor="chat-contact-search">Buscar clientes o personal</label>
                 <input
-                  type="text"
-                  value={busquedaPersonal}
-                  onChange={(e) => setBusquedaPersonal(e.target.value)}
-                  placeholder="Nombre o cargo..."
+                  id="chat-contact-search"
+                  type="search"
+                  value={busquedaContactos}
+                  onChange={(event) => setBusquedaContactos(event.target.value)}
+                  placeholder="Nombre o tipo de cuenta..."
                   className="input-busqueda"
                 />
               </div>
-
               <div className="personal-lista">
-                {personalFiltrado.length === 0 ? (
-                  <p className="no-resultados">No se encontró personal</p>
-                ) : (
-                  personalFiltrado.map(persona => (
-                    <div
-                      key={persona.ci_personal}
-                      className="personal-item"
-                      onClick={() => iniciarConversacion(persona)}
-                    >
-                      <div className="avatar">
-                        {persona.nombre.charAt(0)}
-                        {persona.apellidos.charAt(0)}
-                      </div>
-                      <div className="personal-info">
-                        <div className="personal-nombre">
-                          {persona.nombre} {persona.apellidos}
-                        </div>
-                        <div className="personal-cargo">{persona.cargo}</div>
-                      </div>
-                    </div>
-                  ))
-                )}
+                {contactosFiltrados.length === 0 ? (
+                  <p className="no-resultados">No se encontraron contactos</p>
+                ) : contactosFiltrados.map((contact) => (
+                  <button
+                    type="button"
+                    key={contact.user_id}
+                    className="personal-item"
+                    onClick={() => iniciarConversacion(contact)}
+                  >
+                    <span className="avatar">{getInitials(contact)}</span>
+                    <span className="personal-info">
+                      <span className="personal-nombre">{contact.nombre} {contact.apellidos}</span>
+                      <span className="personal-cargo">{contact.cargo}</span>
+                    </span>
+                  </button>
+                ))}
               </div>
             </div>
           </div>

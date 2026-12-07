@@ -82,4 +82,12 @@ pnpm install
 pnpm run dev       # Desarrollo
 pnpm run build     # Build producción
 pnpm run preview   # Preview build
+pnpm run test:unit # Reglas unitarias aplicables a las historias
+pnpm run test:unit:coverage # Pruebas unitarias con cobertura
+pnpm run test:e2e  # Cypress en modo headless, con Vite iniciado automáticamente
+pnpm run test:e2e:open # Abre Cypress y Vite para ejecutar escenarios en el Test Runner
 ```
+
+Las pruebas unitarias están centralizadas en `tests/unit/userStories.test.js` y ordenadas por las historias con reglas aislables. Ejecuta `pnpm run test:unit:coverage` para generar la cobertura de dominio y utilidades. El reporte HTML queda en `coverage/unit/index.html`. Los 29 flujos de interfaz, autenticación y persistencia se describen en un único archivo Gherkin, `cypress/e2e/vetcare.feature`, y sus pasos Cypress están en `cypress/e2e/vetcare.steps.js`, con autenticación, REST, RPC y Storage simulados. El servidor de pruebas usa el puerto 5174 y no cambia de puerto si ya está ocupado. Ejecuta `pnpm run test:e2e:open` para abrir el Cypress Test Runner con Vite iniciado automáticamente, o `pnpm run test:e2e` para ejecutarlos en modo headless.
+
+Para guardar reservas con `ci_mascota` de tipo texto y persistir `notificacion` y `ci_personal`, aplica `../supabase/migrations/20261207000000_reserva_varchar_mascota.sql` en el SQL Editor de Supabase. Esta migración actualiza el RPC `create_customer_reservation` y conserva la validación del personal asignado y del intervalo mínimo entre reservas.

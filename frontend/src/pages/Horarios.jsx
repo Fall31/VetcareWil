@@ -1,7 +1,6 @@
 import React, { useState, useEffect } from 'react'
-import DatePicker from 'react-datepicker'
-import 'react-datepicker/dist/react-datepicker.css'
 import { supabase } from '../lib/supabaseClient'
+import { Link } from 'react-router-dom'
 import './Horarios.css'
 
 const Horarios = () => {
@@ -14,7 +13,6 @@ const Horarios = () => {
   const [nuevaAsignacion, setNuevaAsignacion] = useState({
     ci_personal: '',
     id_horario: '',
-    fecha_asignacion: new Date().toISOString().split('T')[0]
   })
 
   useEffect(() => {
@@ -40,7 +38,6 @@ const Horarios = () => {
           id_horario_personal,
           ci_personal,
           id_horario,
-          fecha_asignacion,
           personal:ci_personal (
             nombre_personal,
             primer_apellido,
@@ -55,12 +52,11 @@ const Horarios = () => {
             hora_fin
           )
         `)
-        .order('fecha_asignacion', { ascending: false })
       
       if (error) throw error
       setHorariosPersonal(data || [])
     } catch (error) {
-      setError('Error al cargar los horarios del personal')
+      setError(`Error al cargar los horarios del personal: ${error.message}`)
       console.error('Error:', error)
     }
   }
@@ -83,7 +79,7 @@ const Horarios = () => {
       if (error) throw error
       setPersonal(data || [])
     } catch (error) {
-      setError('Error al cargar el personal')
+      setError(`Error al cargar el personal: ${error.message}`)
       console.error('Error:', error)
     }
   }
@@ -98,7 +94,7 @@ const Horarios = () => {
       if (error) throw error
       setHorariosBase(data || [])
     } catch (error) {
-      setError('Error al cargar los horarios base')
+      setError(`Error al cargar los horarios base: ${error.message}`)
       console.error('Error:', error)
     }
   }
@@ -115,15 +111,17 @@ const Horarios = () => {
 
       const { error } = await supabase
         .from('horario_personal')
-        .insert([nuevaAsignacion])
+        .insert([{
+          ci_personal: nuevaAsignacion.ci_personal,
+          id_horario: Number(nuevaAsignacion.id_horario),
+        }])
 
       if (error) throw error
       
       setMensaje('✅ Horario asignado correctamente')
       setNuevaAsignacion({
         ci_personal: '',
-        id_horario: '',
-        fecha_asignacion: new Date().toISOString().split('T')[0]
+        id_horario: ''
       })
       cargarHorarioPersonal()
     } catch (error) {
@@ -160,13 +158,16 @@ const Horarios = () => {
       <div className="horarios-header">
         <h1>🕐 Administración de Horarios</h1>
         <p className="subtitle">Gestión de horarios del personal veterinario</p>
+        <Link className="crear-horario-back-link" to="/crear-horario">
+          Crear nuevo horario base
+        </Link>
       </div>
 
       {error && <div className="error-message">❌ {error}</div>}
       {mensaje && <div className="success-message">{mensaje}</div>}
       
       <div className="horarios-form-card">
-        <h2>📝 Nueva Asignación de Horario</h2>
+        <h2>📝 Asignación de Horario</h2>
         
         <div className="form-row">
           <div className="form-group">
@@ -202,19 +203,6 @@ const Horarios = () => {
           </div>
         </div>
 
-        <div className="form-row">
-          <div className="form-group">
-            <label htmlFor="fecha">Fecha de Asignación *</label>
-            <DatePicker
-              selected={nuevaAsignacion.fecha_asignacion ? new Date(nuevaAsignacion.fecha_asignacion) : null}
-              onChange={(date) => setNuevaAsignacion({...nuevaAsignacion, fecha_asignacion: date ? date.toISOString().split('T')[0] : ''})}
-              dateFormat="dd/MM/yyyy"
-              placeholderText="Seleccionar fecha"
-              className="date-picker-input"
-            />
-          </div>
-        </div>
-
         <button className="btn-crear" onClick={guardarAsignacionHorario}>
           ➕ Asignar Horario
         </button>
@@ -231,14 +219,13 @@ const Horarios = () => {
                 <th>Cargo</th>
                 <th>Día</th>
                 <th>Horario</th>
-                <th>Fecha Asignación</th>
                 <th>Acciones</th>
               </tr>
             </thead>
             <tbody>
               {horariosPersonal.length === 0 ? (
                 <tr>
-                  <td colSpan="6" className="no-data">
+                  <td colSpan="5" className="no-data">
                     🕐 No hay horarios asignados
                   </td>
                 </tr>
@@ -264,12 +251,6 @@ const Horarios = () => {
                         <span className="separador">→</span>
                         <span className="hora-fin">{item.horario?.hora_fin}</span>
                       </div>
-                    </td>
-                    <td>
-                      {item.fecha_asignacion 
-                        ? new Date(item.fecha_asignacion).toLocaleDateString('es-ES') 
-                        : '-'
-                      }
                     </td>
                     <td>
                       <div className="action-buttons">

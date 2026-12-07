@@ -1,0 +1,288 @@
+name: Pipeline
+
+# dev  -> todas las pruebas
+# main -> Docker Hub + Terraform + Ansible
+on:
+  push:
+    branches: [dev, main]
+  pull_request:
+    branches: [dev]
+  workflow_dispatch:
+
+concurrency:
+  group: pipeline-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}   # nunca canceles un deploy a medias
+
+env:
+  NODE_VERSION: "22"
+  # Las pruebas de Cypress interceptan Supabase, solo necesitan valores con formato válido
+  VITE_SUPABASE_URL: https://test-project.supabase.co
+  VITE_SUPABASE_ANON_KEY: anon-key-de-prueba
+
+jobs:
+  # =====================================================================
+  #  PRUEBAS (push a dev y pull requests hacia dev)
+  # =====================================================================
+  backend-tests:
+    name: Backend (Jest unit + integración)
+    if: github.ref != 'refs/heads/main'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: backend/package-lock.json
+      - run: npm ci
+      - name: Pruebas unitarias
+        run: npm run test:unit
+      - name: Pruebas de integración
+        run: npm run test:integration
+        env:
+          USE_MOCK: "true"
+
+  frontend-tests:
+    name: Frontend (lint, unitarias, build)
+    if: github.ref != 'refs/heads/main'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+        env:
+          CYPRESS_INSTALL_BINARY: "0"      # el binario solo se necesita en el job e2e
+      - name: Lint (no bloquea mientras haya avisos pendientes)
+        run: npm run lint
+        continue-on-error: true
+      - name: Pruebas unitarias (node --test)
+        run: npm run test:unit
+      - name: Build de producción
+        run: npm run build
+
+  frontend-e2e:
+    name: Frontend (Cypress E2E)
+    if: github.ref != 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/Cypress
+          key: cypress-${{ runner.os }}-${{ hashFiles('frontend/package-lock.json') }}
+      - run: npm ci
+      - name: Cypress (levanta Vite en 5174 y ejecuta los escenarios)
+        run: npm run test:e2e
+      - name: Subir capturas si falla
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: cypress-screenshots
+          path: frontend/cypress/screenshots
+          if-no-files-found: ignore
+          retention-days: 7
+
+  python-tests:
+    name: "API Python (pytest, unit + integración + e2e)"
+    if: github.ref != 'refs/heads/main'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend/pruebas-ii
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/pruebas-ii/requirements.txt
+      - run: pip install -r requirements.txt
+      - run: python -m pytest --rootdir . -v
+
+  # =====================================================================
+  #  DESPLIEGUE (solo push a main)
+  # =====================================================================
+  docker:
+    name: Docker Hub (backend + frontend)
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Imagen backend
+        uses: docker/build-push-action@v6
+        with:
+          context: ./backend
+          file: ./backend/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ${{ secrets.DOCKERHUB_USERNAME }}/vetcarewil-backend:latest
+            ${{ secrets.DOCKERHUB_USERNAME }}/vetcarewil-backend:${{ github.sha }}
+          cache-from: type=gha,scope=backend
+          cache-to: type=gha,mode=max,scope=backend
+
+      - name: Imagen frontend
+        uses: docker/build-push-action@v6
+        with:
+          context: ./frontend
+          file: ./frontend/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ${{ secrets.DOCKERHUB_USERNAME }}/vetcarewil-frontend:latest
+            ${{ secrets.DOCKERHUB_USERNAME }}/vetcarewil-frontend:${{ github.sha }}
+          build-args: |
+            VITE_SUPABASE_URL=${{ secrets.VITE_SUPABASE_URL }}
+            VITE_SUPABASE_ANON_KEY=${{ secrets.VITE_SUPABASE_ANON_KEY }}
+            VITE_API_BASE=/api
+          cache-from: type=gha,scope=frontend
+          cache-to: type=gha,mode=max,scope=frontend
+
+  terraform:
+    name: Terraform (VCN, subredes, VM, IP pública)
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    outputs:
+      vm_ip: ${{ steps.ip.outputs.vm_ip }}
+    env:
+      AWS_ACCESS_KEY_ID: ${{ secrets.TF_STATE_ACCESS_KEY }}
+      AWS_SECRET_ACCESS_KEY: ${{ secrets.TF_STATE_SECRET_KEY }}
+      TF_VAR_tenancy_ocid: ${{ secrets.OCI_TENANCY_OCID }}
+      TF_VAR_user_ocid: ${{ secrets.OCI_USER_OCID }}
+      TF_VAR_fingerprint: ${{ secrets.OCI_FINGERPRINT }}
+      TF_VAR_region: ${{ secrets.OCI_REGION }}
+      TF_VAR_compartment_ocid: ${{ secrets.OCI_COMPARTMENT_OCID }}
+      TF_VAR_private_key_path: ${{ github.workspace }}/oci_api_key.pem
+      TF_VAR_ssh_public_key_path: ${{ github.workspace }}/ssh_key.pub
+      TF_VAR_shape: ${{ vars.OCI_SHAPE || 'VM.Standard.E2.1.Micro' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Escribir claves en archivos
+        env:
+          OCI_PRIVATE_KEY: ${{ secrets.OCI_PRIVATE_KEY }}
+          SSH_PUBLIC_KEY: ${{ secrets.SSH_PUBLIC_KEY }}
+        run: |
+          printf '%s\n' "$OCI_PRIVATE_KEY" > oci_api_key.pem
+          chmod 600 oci_api_key.pem
+          printf '%s\n' "$SSH_PUBLIC_KEY" > ssh_key.pub
+
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.9.8
+          terraform_wrapper: false
+
+      - name: terraform init
+        working-directory: terraform
+        run: |
+          terraform init -input=false \
+            -backend-config="bucket=${{ secrets.TF_STATE_BUCKET }}" \
+            -backend-config="endpoints={s3=\"https://${{ secrets.OCI_NAMESPACE }}.compat.objectstorage.${{ secrets.OCI_REGION }}.oraclecloud.com\"}"
+
+      - name: terraform validate
+        working-directory: terraform
+        run: terraform validate
+
+      - name: terraform plan
+        working-directory: terraform
+        run: terraform plan -input=false -out=tfplan
+
+      - name: terraform apply
+        working-directory: terraform
+        run: terraform apply -input=false -auto-approve tfplan
+
+      - name: Leer IP pública
+        id: ip
+        working-directory: terraform
+        run: echo "vm_ip=$(terraform output -raw public_ip)" >> "$GITHUB_OUTPUT"
+
+  ansible:
+    name: Ansible (Docker, firewall 80/443 y despliegue)
+    if: github.ref == 'refs/heads/main'
+    needs: [docker, terraform]
+    runs-on: ubuntu-latest
+    env:
+      VM_IP: ${{ needs.terraform.outputs.vm_ip }}
+      ANSIBLE_HOST_KEY_CHECKING: "False"
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Instalar Ansible
+        run: |
+          pip install ansible
+          ansible-galaxy collection install community.docker ansible.posix
+
+      - name: Preparar clave SSH
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_ed25519
+          chmod 600 ~/.ssh/id_ed25519
+
+      - name: Esperar a que la VM acepte SSH
+        run: |
+          for i in $(seq 1 30); do
+            if ssh -o StrictHostKeyChecking=no -o ConnectTimeout=5 \
+                 -i ~/.ssh/id_ed25519 ubuntu@"$VM_IP" 'echo ok' 2>/dev/null; then
+              exit 0
+            fi
+            echo "Intento $i/30: la VM aún no responde..."
+            sleep 10
+          done
+          echo "La VM no respondió por SSH"; exit 1
+
+      - name: Variables para el playbook (secretos en archivo, no en la línea de comandos)
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_KEY: ${{ secrets.SUPABASE_SERVICE_KEY }}
+        run: |
+          jq -n \
+            --arg u "$DOCKERHUB_USERNAME" \
+            --arg s "$SUPABASE_URL" \
+            --arg k "$SUPABASE_SERVICE_KEY" \
+            '{dockerhub_username:$u, supabase_url:$s, supabase_service_key:$k}' > "$RUNNER_TEMP/extra-vars.json"
+
+      - name: Ejecutar playbook
+        run: |
+          ansible-playbook ansible/playbook.yml \
+            -i "$VM_IP," \
+            -u ubuntu \
+            --private-key ~/.ssh/id_ed25519 \
+            -e "@$RUNNER_TEMP/extra-vars.json"
+
+      - name: Verificar que el sitio responde
+        run: |
+          for i in $(seq 1 12); do
+            code=$(curl -s -o /dev/null -w "%{http_code}" "http://$VM_IP/" || true)
+            [ "$code" = "200" ] && echo "Sitio OK" && exit 0
+            echo "Intento $i: HTTP $code"; sleep 10
+          done
+          echo "El sitio no respondió con 200"; exit 1

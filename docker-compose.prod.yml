@@ -1,0 +1,19 @@
+# Se copia a la VM como docker-compose.yml (solo descarga imágenes de Docker Hub)
+services:
+  backend:
+    image: ${DOCKERHUB_USERNAME}/vetcarewil-backend:latest
+    env_file: ./backend.env
+    environment:
+      NODE_ENV: production
+      PORT: 3001
+    expose:
+      - "3001"
+    restart: unless-stopped
+
+  frontend:
+    image: ${DOCKERHUB_USERNAME}/vetcarewil-frontend:latest
+    depends_on:
+      - backend
+    ports:
+      - "80:80"
+    restart: unless-stopped

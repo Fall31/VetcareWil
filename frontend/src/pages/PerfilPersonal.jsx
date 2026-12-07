@@ -271,8 +271,18 @@ const PerfilPersonal = () => {
   return (
     <div className="perfil-personal">
       <div className="perfil-header">
-        <h1>👤 Mi Perfil</h1>
-        <p className="subtitle">Administra tu información personal</p>
+        <div>
+          <h1>👤 Mi Perfil</h1>
+          <p className="subtitle">Administra tu información personal</p>
+        </div>
+        <button
+          type="button"
+          className="btn-logout"
+          onClick={handleLogout}
+          disabled={guardando}
+        >
+          🚪 Cerrar Sesión
+        </button>
       </div>
 
       {error && (
@@ -523,14 +533,6 @@ const PerfilPersonal = () => {
             disabled={guardando}
           >
             Cancelar
-          </button>
-          <button 
-            type="button" 
-            onClick={handleLogout} 
-            className="btn-logout"
-            disabled={guardando}
-          >
-            🚪 Cerrar sesión
           </button>
           <button 
             type="submit" 

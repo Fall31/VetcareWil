@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { supabase } from '../lib/supabaseClient';
 import { useNavigate } from 'react-router-dom';
+import { formatPrescriptionNotes } from '../utils/prescriptionNotes';
 import './RecetasTratamientos.css';
 
 function RecetasTratamientos() {
@@ -277,22 +278,13 @@ function RecetasTratamientos() {
       if (diagnosticoError) throw diagnosticoError;
 
       // 3. Crear detalle del historial médico (receta)
-      const observaciones = `
-PRESCRIPCIÓN MÉDICA
-===================
-Diagnóstico: ${nuevaReceta.diagnostico}
-Duración del tratamiento: ${nuevaReceta.duracion_dias || 'No especificado'} días
-Indicaciones: ${nuevaReceta.indicaciones || 'Sin indicaciones adicionales'}
-
-MEDICAMENTOS PRESCRITOS:
-${nuevaReceta.productos.map((p, i) => {
-  const producto = productos.find(prod => prod.id_producto === parseInt(p.id_producto));
-  return `${i + 1}. ${producto?.nombre_producto || 'Producto'}
-   - Cantidad: ${p.cantidad}
-   - Dosis: ${p.dosis}
-   - Frecuencia: ${p.frecuencia}`;
-}).join('\n\n')}
-      `.trim();
+      const observaciones = formatPrescriptionNotes({
+        diagnosis: nuevaReceta.diagnostico,
+        durationDays: nuevaReceta.duracion_dias,
+        instructions: nuevaReceta.indicaciones,
+        products: nuevaReceta.productos,
+        availableProducts: productos,
+      });
 
       const { error: detalleError } = await supabase
         .from('historial_medico_detalle')

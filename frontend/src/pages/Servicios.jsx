@@ -15,7 +15,6 @@ const Servicios = () => {
     descripcion: '',
     duracion: '',
     estado_servicio: 'activo',
-    categoria: '',
     requiere_equipo: false,
   })
 
@@ -72,7 +71,6 @@ const Servicios = () => {
         descripcion: form.descripcion.trim() || null,
         duracion: form.duracion ? Number(form.duracion) : null,
         estado_servicio: form.estado_servicio,
-        categoria: form.categoria.trim() || null,
         requiere_equipo: form.requiere_equipo,
       }
 
@@ -111,7 +109,6 @@ const Servicios = () => {
       descripcion: servicio.descripcion || '',
       duracion: servicio.duracion || '',
       estado_servicio: servicio.estado_servicio,
-      categoria: servicio.categoria || '',
       requiere_equipo: servicio.requiere_equipo || false,
     })
     setEditId(servicio.id_servicio)
@@ -143,7 +140,6 @@ const Servicios = () => {
       descripcion: '',
       duracion: '',
       estado_servicio: 'activo',
-      categoria: '',
       requiere_equipo: false,
     })
     setEditId(null)
@@ -212,16 +208,6 @@ const Servicios = () => {
               />
             </div>
 
-            <div className="form-group">
-              <label htmlFor="categoria">Categoría</label>
-              <input
-                id="categoria"
-                type="text"
-                name="categoria"
-                value={form.categoria}
-                onChange={handleInputChange}
-              />
-            </div>
           </div>
 
           <div className="form-row">
@@ -305,13 +291,6 @@ const Servicios = () => {
                     <div className="info-row">
                       <span className="label">Duración:</span>
                       <span className="value">{servicio.duracion} min</span>
-                    </div>
-                  )}
-
-                  {servicio.categoria && (
-                    <div className="info-row">
-                      <span className="label">Categoría:</span>
-                      <span className="value">{servicio.categoria}</span>
                     </div>
                   )}
 

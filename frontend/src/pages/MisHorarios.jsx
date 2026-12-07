@@ -27,21 +27,21 @@ function MisHorarios() {
     try {
       const { data: { user }, error: authError } = await supabase.auth.getUser();
       
-      if (authError || !user) {
+      if (authError) throw authError;
+      if (!user) {
         setError('Debes iniciar sesión para acceder a esta sección');
-        setLoading(false);
         return;
       }
 
       const { data: personalData, error: personalError } = await supabase
         .from('personal')
-        .select('ci_personal, nombre, apellidos, cargo')
+        .select('ci_personal, nombre_personal, primer_apellido, segundo_apellido')
         .eq('user_id', user.id)
-        .single();
+        .maybeSingle();
 
-      if (personalError || !personalData) {
+      if (personalError) throw personalError;
+      if (!personalData) {
         setError('No se encontró el perfil del personal');
-        setLoading(false);
         return;
       }
 
@@ -49,7 +49,7 @@ function MisHorarios() {
       await cargarHorarios(personalData.ci_personal);
     } catch (err) {
       console.error('Error al verificar autenticación:', err);
-      setError('Error al cargar los datos del usuario');
+      setError(err.message || 'Error al cargar los datos del usuario');
     } finally {
       setLoading(false);
     }
@@ -78,13 +78,13 @@ function MisHorarios() {
           )
         `)
         .eq('ci_personal', ci)
-        .order('fecha_asignacion', { ascending: false });
 
       if (error) throw error;
 
       setHorariosAsignados(data || []);
     } catch (err) {
       console.error('Error al cargar horarios:', err);
+      setError(err.message || 'No se pudieron cargar los horarios asignados');
     }
   };
 
@@ -223,7 +223,7 @@ function MisHorarios() {
         <div>
           <h1>🗓️ Mis Horarios</h1>
           <p className="subtitle">
-            Calendario de horarios asignados - {personalInfo?.nombre} {personalInfo?.apellidos}
+            Calendario de horarios asignados - {personalInfo?.nombre_personal} {personalInfo?.primer_apellido} {personalInfo?.segundo_apellido}
           </p>
         </div>
         <button onClick={() => navigate('/dashboard-personal')} className="btn-volver">

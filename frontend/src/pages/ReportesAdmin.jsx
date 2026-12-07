@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react'
 import { supabase } from '../lib/supabaseClient'
+import { summarizeInventory } from '../utils/inventorySummary'
 import './ReportesAdmin.css'
 
 const ReportesAdmin = () => {
@@ -45,7 +46,6 @@ const ReportesAdmin = () => {
           id_horario_personal,
           id_horario,
           ci_personal,
-          fecha_asignacion,
           personal:ci_personal (
             ci_personal,
             nombre_personal,
@@ -61,7 +61,6 @@ const ReportesAdmin = () => {
             descripcion
           )
         `)
-        .order('fecha_asignacion', { ascending: true })
 
       if (hpRes.error) throw hpRes.error
       setHorariosAsignaciones(hpRes.data || [])
@@ -72,14 +71,18 @@ const ReportesAdmin = () => {
       setClientesCount(clientesRes.count || 0)
 
       // Stats básicos
-      const stockBajo = inventarioData.filter(i => (i.stock_actual ?? 0) <= (i.stock_minimo ?? 0)).length
-      const totalInventario = inventarioData.length
+      const inventorySummary = summarizeInventory(inventarioData)
 
       // contar personal y horarios
       const personalRes = await supabase.from('personal').select('*')
       const horariosRes = await supabase.from('horario').select('*')
 
-      setStats({ totalInventario, stockBajo, totalHorarios: (horariosRes.data || []).length, totalPersonal: (personalRes.data || []).length })
+      setStats({
+        totalInventario: inventorySummary.total,
+        stockBajo: inventorySummary.lowStock,
+        totalHorarios: (horariosRes.data || []).length,
+        totalPersonal: (personalRes.data || []).length,
+      })
 
       setLoading(false)
     } catch (err) {
@@ -185,7 +188,6 @@ const ReportesAdmin = () => {
                     <th>Día</th>
                     <th>Empleado</th>
                     <th>Cargo</th>
-                    <th>Fecha Asignación</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -195,7 +197,6 @@ const ReportesAdmin = () => {
                       <td>{hp.horario?.dia_semana}</td>
                       <td>{hp.personal ? `${hp.personal.nombre_personal} ${hp.personal.primer_apellido}` : hp.ci_personal}</td>
                       <td>{hp.personal?.cargo?.nombre_cargo || 'Sin cargo'}</td>
-                      <td>{hp.fecha_asignacion ? new Date(hp.fecha_asignacion).toLocaleDateString('es-ES') : '-'}</td>
                     </tr>
                   ))}
                 </tbody>

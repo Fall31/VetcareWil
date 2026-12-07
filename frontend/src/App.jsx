@@ -4,7 +4,6 @@ import Registrar from "./pages/Registrar";
 import IniciarSesion from "./pages/IniciarSesion";
 import AgregarProducto from "./pages/AgregarProducto";
 import Dashboard from "./pages/Dashboard";
-import Doctores from "./pages/Doctores";
 import Reservas from "./pages/Reservas";
 import Historial from "./pages/Historial";
 import CatalogoProductos from "./pages/CatalogoProductos";
@@ -13,10 +12,12 @@ import Carrito from "./pages/Carrito";
 import ChatbotWidget from './components/ChatbotWidget'
 import SupabaseDebug from './components/SupabaseDebug'
 import { supabase } from './lib/supabaseClient'
+import { useChatUnread } from './hooks/useChatUnread'
+import { isRolePathAllowed } from './utils/roleAccess'
 import "./App.css";
 import "./styles/datepicker.css";
-import CatalogoVacunas from './pages/CatalogoVacunas';
 import ArticulosBlog from './pages/ArticulosBlog';
+import ArticuloFormulario from './pages/ArticuloFormulario';
 import Perfil from './pages/Perfil';
 import PerfilAdmin from './pages/PerfilAdmin';
 import AsignarPersonal from './pages/AsignarPersonal';
@@ -29,13 +30,13 @@ import PerfilPersonal from './pages/PerfilPersonal';
 import MisReservas from './pages/MisReservas';
 import HistorialMedicoPersonal from './pages/HistorialMedicoPersonal';
 import RecetasTratamientos from './pages/RecetasTratamientos';
-import GestionBlog from './pages/GestionBlog';
 import ChatPersonal from './pages/ChatPersonal';
 import MisHorarios from './pages/MisHorarios';
 import Servicios from './pages/Servicios';
 import DashboardAdmin from './pages/DashboardAdmin';
 import ReportesAdmin from './pages/ReportesAdmin';
 import Cargo from './pages/Cargo';
+import CrearHorario from './pages/CrearHorario';
 
 function App() {
   const [user, setUser] = useState(null);
@@ -151,50 +152,52 @@ function AppContent({ user, userRole }) {
   const normalizedRole = userRole?.toLowerCase().trim();
   const isStaffUser = normalizedRole === 'personal';
   const isAdminUser = normalizedRole === 'administrador';
+  const roleHomePath = isAdminUser
+    ? '/dashboard-admin'
+    : isStaffUser
+      ? '/dashboard-personal'
+      : user
+        ? '/dashboard'
+        : '/iniciar-sesion';
+  const hasUnreadChatMessages = useChatUnread(user, normalizedRole);
   const clientNavItems = [
     { to: '/dashboard', label: 'Dashboard' },
     { to: '/mascotas', label: 'Mascotas' },
     { to: '/perfil', label: 'Perfil' },
     { to: '/catalogo-servicios', label: 'Servicios' },
     { to: '/catalogo-productos', label: 'Tienda' },
-    { to: '/catalogo-vacunas', label: 'Vacunas' },
-    { to: '/doctores', label: 'Doctores' },
     { to: '/articulos-blog', label: 'Blog' },
+    { to: '/chat', label: 'Chat' },
   ];
   const personalNavItems = [
     { to: '/dashboard-personal', label: 'Dashboard Personal' },
     { to: '/perfil-personal', label: 'Perfil Personal' },
+    { to: '/mis-horarios', label: 'Mis Horarios' },
     { to: '/historial-medico-personal', label: 'Historial Médico' },
-    { to: '/chat-personal', label: 'Chat Personal' },
+    { to: '/chat', label: 'Chat' },
     { to: '/agregar-producto', label: 'Agregar Producto' },
     { to: '/proveedores', label: 'Proveedores' },
-    { to: '/catalogo-servicios', label: 'Servicios' },
+    { to: '/catalogo-servicios', label: 'Gestión de Servicios' },
+    { to: '/articulos-blog', label: 'Blog' },
   ];
   const adminNavItems = [
     { to: '/dashboard-admin', label: 'Dashboard' },
     { to: '/perfil-admin', label: 'Perfil' },
     { to: '/cargos', label: 'Cargos' },
+    { to: '/inventario', label: 'Inventario' },
     { to: '/asignar-personal', label: 'Asignar Personal' },
+    { to: '/horarios', label: 'Horarios del Personal' },
+    { to: '/crear-horario', label: 'Crear Horario' },
   ];
   const visibleNavItems = !user ? [] : isAdminUser ? adminNavItems : isStaffUser ? personalNavItems : clientNavItems;
 
   useEffect(() => {
     if (!user || !normalizedRole) return;
 
-    if (normalizedRole === 'administrador') {
-      const adminPaths = ['/dashboard-admin', '/perfil-admin', '/asignar-personal', '/reportes-admin', '/cargos'];
-      if (!adminPaths.some((path) => location.pathname.startsWith(path))) {
-        navigate('/dashboard-admin');
-      }
+    if (!isRolePathAllowed(normalizedRole, location.pathname)) {
+      navigate(roleHomePath)
     }
-
-    if (normalizedRole === 'personal') {
-      const personalPaths = ['/dashboard-personal', '/perfil-personal', '/historial-medico-personal', '/chat-personal', '/agregar-producto', '/proveedores', '/catalogo-servicios'];
-      if (!personalPaths.some((path) => location.pathname.startsWith(path))) {
-        navigate('/dashboard-personal');
-      }
-    }
-  }, [user, normalizedRole, location.pathname, navigate]);
+  }, [user, normalizedRole, location.pathname, navigate, roleHomePath]);
 
   return (
     <div className="app-container">
@@ -206,7 +209,14 @@ function AppContent({ user, userRole }) {
             {visibleNavItems
               .filter((item) => item.show !== false)
               .map((item) => (
-                <li key={item.to}><Link to={item.to}>{item.label}</Link></li>
+                <li key={item.to}>
+                  <Link to={item.to}>
+                    {item.label}
+                    {item.to === '/chat' && hasUnreadChatMessages && (
+                      <span className="nav-chat-unread" aria-label="Hay mensajes sin leer">!</span>
+                    )}
+                  </Link>
+                </li>
               ))}
           </ul>
         )}
@@ -234,29 +244,53 @@ function AppContent({ user, userRole }) {
             <Route path="/perfil-admin" element={<PerfilAdmin />} />
             <Route path="/mascotas" element={<Mascotas />} />
             <Route path="/catalogo-productos" element={<CatalogoProductos />} />
-            <Route path="/catalogo-servicios" element={<CatalogoServicios />} />
+            <Route path="/catalogo-servicios" element={isStaffUser ? <Servicios /> : <CatalogoServicios />} />
             <Route path="/carrito" element={<Carrito />} />
-            <Route path="/doctores" element={<Doctores />} />
+            <Route path="/doctores" element={<Navigate to={roleHomePath} replace />} />
             <Route path="/reservas" element={<Reservas />} />
             <Route path="/historial" element={<Historial />} />
             <Route path="/historial/:ci_mascota" element={<Historial />} />
             <Route path="/registrar" element={<Registrar />} />
             <Route path="/iniciar-sesion" element={<IniciarSesion />} />
             <Route path="/agregar-producto" element={<AgregarProducto />} />
-            <Route path="/catalogo-vacunas" element={<CatalogoVacunas />} />
-            <Route path="/articulos-blog" element={<ArticulosBlog />} />
+            <Route path="/catalogo-vacunas" element={<Navigate to={roleHomePath} replace />} />
+            <Route path="/articulos-blog" element={<ArticulosBlog user={user} userRole={userRole} />} />
+            <Route path="/articulos-blog/nuevo" element={<ArticuloFormulario user={user} userRole={userRole} />} />
+            <Route path="/articulos-blog/:id_articulo/editar" element={<ArticuloFormulario user={user} userRole={userRole} />} />
             <Route path="/inventario" element={<Inventario />} />
             <Route path="/proveedores" element={<Proveedores />} />
-            <Route path="/servicios" element={<Servicios />} />
-            <Route path="/horarios" element={<Horarios />} />
+            <Route
+              path="/servicios"
+              element={isStaffUser
+                ? <Servicios />
+                : <Navigate to={isAdminUser ? '/dashboard-admin' : '/catalogo-servicios'} replace />}
+            />
+            <Route
+              path="/horarios"
+              element={isAdminUser
+                ? <Horarios />
+                : <Navigate to={isStaffUser ? '/dashboard-personal' : '/dashboard'} replace />}
+            />
+            <Route
+              path="/crear-horario"
+              element={isAdminUser
+                ? <CrearHorario />
+                : <Navigate to={isStaffUser ? '/dashboard-personal' : '/dashboard'} replace />}
+            />
             <Route path="/dashboard-personal" element={<DashboardPersonal />} />
             <Route path="/perfil-personal" element={<PerfilPersonal />} />
             <Route path="/mis-reservas" element={<MisReservas />} />
             <Route path="/historial-medico-personal" element={<HistorialMedicoPersonal />} />
             <Route path="/recetas-tratamientos" element={<RecetasTratamientos />} />
-            <Route path="/gestion-blog" element={<GestionBlog />} />
-            <Route path="/chat-personal" element={<ChatPersonal />} />
-            <Route path="/mis-horarios" element={<MisHorarios />} />
+            <Route path="/gestion-blog" element={<Navigate to="/articulos-blog" replace />} />
+            <Route path="/chat" element={<ChatPersonal userRole={normalizedRole} />} />
+            <Route path="/chat-personal" element={<Navigate to="/chat" replace />} />
+            <Route
+              path="/mis-horarios"
+              element={isStaffUser
+                ? <MisHorarios />
+                : <Navigate to={isAdminUser ? '/dashboard-admin' : '/dashboard'} replace />}
+            />
             <Route path="*" element={<Navigate to="/iniciar-sesion" replace />} />
           </Routes>
           </div>

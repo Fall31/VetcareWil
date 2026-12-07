@@ -1,107 +1,168 @@
-import React, { useState, useEffect } from 'react'
+import React, { useState, useEffect, useCallback } from 'react'
 import DatePicker from 'react-datepicker'
 import 'react-datepicker/dist/react-datepicker.css'
+import { useLocation, useNavigate } from 'react-router-dom'
 import { supabase } from '../lib/supabaseClient'
 import supabaseServices from '../services/supabase'
+import { formatDateForDatabase, getFutureReservationSlots } from '../utils/reservationSlots'
 import './Reservas.css'
 
 const Reservas = () => {
+  const location = useLocation()
+  const navigate = useNavigate()
   const [reservas, setReservas] = useState([])
   const [servicios, setServicios] = useState([])
   const [mascotas, setMascotas] = useState([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(null)
-  const [showModal, setShowModal] = useState(false)
-  const [currentUser, setCurrentUser] = useState(null)
+  const [showModal, setShowModal] = useState(Boolean(location.state?.servicioSeleccionado))
   const [cliente, setCliente] = useState(null)
+  const [availableSlots, setAvailableSlots] = useState([])
+  const [availabilityLoading, setAvailabilityLoading] = useState(false)
+  const [availabilityError, setAvailabilityError] = useState('')
+  const [saving, setSaving] = useState(false)
+  const [formError, setFormError] = useState('')
   
   // Form data para nueva reserva
   const [formData, setFormData] = useState({
     ci_mascota: '',
-    id_servicio: '',
+    id_servicio: location.state?.servicioSeleccionado?.id_servicio
+      ? String(location.state.servicioSeleccionado.id_servicio)
+      : '',
     fecha_reserva: '',
     hora_reserva: '',
     comentarios: ''
   })
 
   useEffect(() => {
-    cargarDatos()
-  }, [])
+    let active = true
 
-  const cargarDatos = async () => {
+    if (!showModal || !formData.fecha_reserva || !formData.id_servicio) {
+      setAvailableSlots([])
+      setAvailabilityError('')
+      setAvailabilityLoading(false)
+      return undefined
+    }
+
+    async function cargarHorasDisponibles() {
+      setAvailabilityLoading(true)
+      setAvailabilityError('')
+      setAvailableSlots([])
+
+      try {
+        const { data, error: slotsError } = await supabase.rpc(
+          'get_available_reservation_slots',
+          {
+            p_fecha_reserva: formData.fecha_reserva,
+            p_id_servicio: Number(formData.id_servicio),
+          }
+        )
+        if (slotsError) throw slotsError
+        if (!active) return
+
+        const slots = getFutureReservationSlots(data, formData.fecha_reserva)
+        setAvailableSlots(slots)
+        setFormData((current) => ({
+          ...current,
+          hora_reserva: slots.includes(current.hora_reserva) ? current.hora_reserva : '',
+        }))
+      } catch (slotsError) {
+        console.error('Error al consultar horas disponibles:', slotsError)
+        if (active) {
+          setAvailabilityError(
+            slotsError.message || 'No se pudieron consultar las horas disponibles.'
+          )
+        }
+      } finally {
+        if (active) setAvailabilityLoading(false)
+      }
+    }
+
+    cargarHorasDisponibles()
+    return () => {
+      active = false
+    }
+  }, [formData.fecha_reserva, formData.id_servicio, showModal])
+
+  const cargarDatos = useCallback(async () => {
     try {
       setLoading(true)
+      setError(null)
       
       // Obtener usuario autenticado
-      const { data: { user } } = await supabase.auth.getUser()
-      setCurrentUser(user)
+      const { data: { user }, error: authError } = await supabase.auth.getUser()
+      if (authError) throw authError
 
-      if (user) {
-        // Obtener cliente
-        const { data: clienteData } = await supabase
-          .from('cliente')
-          .select('*')
-          .eq('user_id', user.id)
-          .single()
-
-        setCliente(clienteData)
-
-        if (clienteData) {
-          // Cargar mascotas del cliente
-          const mascotasData = await supabaseServices.mascotas.getByCliente(clienteData.ci_cliente)
-          setMascotas(mascotasData)
-
-          // Cargar reservas del cliente
-          const { data: reservasData } = await supabase
-            .from('reserva')
-            .select(`
-              *,
-              mascota!inner(nombre_mascota, especie, raza, ci_cliente),
-              servicio(nombre_servicio, precio_base, duracion)
-            `)
-            .eq('mascota.ci_cliente', clienteData.ci_cliente)
-            .order('fecha_reserva', { ascending: false })
-
-          setReservas(reservasData || [])
-        }
+      if (!user) {
+        navigate('/iniciar-sesion')
+        return
       }
 
-      // Cargar servicios disponibles
-      const serviciosData = await supabaseServices.servicios.getAll()
-      setServicios(serviciosData.filter(s => s.estado === 'activo'))
+      const { data: clienteData, error: clientError } = await supabase
+        .from('cliente')
+        .select('*')
+        .eq('user_id', user.id)
+        .maybeSingle()
+      if (clientError) throw clientError
+      if (!clienteData) throw new Error('No se encontró el perfil de cliente asociado a tu cuenta.')
+      setCliente(clienteData)
 
-      setLoading(false)
+      const [mascotasData, serviciosData, reservasResult] = await Promise.all([
+        supabaseServices.mascotas.getByCliente(clienteData.ci_cliente),
+        supabaseServices.servicios.getAll(),
+        supabase
+          .from('reserva')
+          .select(`
+            *,
+            mascota!inner(nombre_mascota, especie, raza, ci_cliente),
+            servicio(nombre_servicio, precio_base, duracion)
+          `)
+          .eq('mascota.ci_cliente', clienteData.ci_cliente)
+          .order('fecha_reserva', { ascending: false }),
+      ])
+
+      if (reservasResult.error) throw reservasResult.error
+      setMascotas(mascotasData || [])
+      setServicios((serviciosData || []).filter((service) => service.estado_servicio === 'activo'))
+      setReservas(reservasResult.data || [])
     } catch (err) {
       console.error('Error cargando datos:', err)
       setError(err.message)
+    } finally {
       setLoading(false)
     }
-  }
+  }, [navigate])
+
+  useEffect(() => {
+    cargarDatos()
+  }, [cargarDatos])
 
   const handleSubmit = async (e) => {
     e.preventDefault()
-    
+
     if (!cliente) {
-      alert('Debes iniciar sesión para crear una reserva')
+      setFormError('Debes iniciar sesión como cliente para crear una reserva.')
+      return
+    }
+    if (!formData.ci_mascota || !formData.id_servicio || !formData.fecha_reserva || !formData.hora_reserva) {
+      setFormError('Selecciona una mascota, un servicio, una fecha y una hora disponible.')
       return
     }
 
+    setSaving(true)
+    setFormError('')
     try {
-      const { data, error } = await supabase
-        .from('reserva')
-        .insert([{
-          ci_mascota: parseInt(formData.ci_mascota),
-          id_servicio: parseInt(formData.id_servicio),
-          fecha_reserva: formData.fecha_reserva,
-          hora_reserva: formData.hora_reserva,
-          estado_reserva: 'pendiente',
-          notificacion: true,
-          comentarios: formData.comentarios,
-          ci_cliente: cliente.ci_cliente
-        }])
-        .select()
-
-      if (error) throw error
+      const { error: reservationError } = await supabase.rpc(
+        'create_customer_reservation',
+        {
+          p_ci_mascota: formData.ci_mascota,
+          p_id_servicio: Number(formData.id_servicio),
+          p_fecha_reserva: formData.fecha_reserva,
+          p_hora_reserva: formData.hora_reserva,
+          p_comentarios: formData.comentarios.trim() || null,
+        }
+      )
+      if (reservationError) throw reservationError
 
       alert('✅ Reserva creada exitosamente')
       setShowModal(false)
@@ -112,10 +173,30 @@ const Reservas = () => {
         hora_reserva: '',
         comentarios: ''
       })
-      cargarDatos()
+      await cargarDatos()
     } catch (err) {
       console.error('Error creando reserva:', err)
-      alert('Error al crear la reserva: ' + err.message)
+      setFormError(err.message || 'No se pudo crear la reserva.')
+      if (err.code === '23P01') {
+        setFormData((current) => ({ ...current, hora_reserva: '' }))
+        try {
+          const { data, error: slotsError } = await supabase.rpc(
+            'get_available_reservation_slots',
+            {
+              p_fecha_reserva: formData.fecha_reserva,
+              p_id_servicio: Number(formData.id_servicio),
+            }
+          )
+          if (slotsError) throw slotsError
+
+          setAvailableSlots(getFutureReservationSlots(data, formData.fecha_reserva))
+        } catch (refreshError) {
+          console.error('Error al actualizar horas disponibles:', refreshError)
+          setAvailabilityError('No se pudieron actualizar las horas disponibles. Vuelve a elegir la fecha.')
+        }
+      }
+    } finally {
+      setSaving(false)
     }
   }
 
@@ -175,8 +256,9 @@ const Reservas = () => {
           </div>
         ) : (
           reservas.map((r) => {
-            const fechaReserva = new Date(r.fecha_reserva)
-            const isPast = fechaReserva < new Date()
+            const fechaReserva = new Date(`${r.fecha_reserva}T00:00:00`)
+            const horaReserva = String(r.hora_reserva || '').slice(0, 5)
+            const isPast = new Date(`${r.fecha_reserva}T${horaReserva || '00:00'}:00`) < new Date()
             
             return (
               <div key={r.id_reserva} className={`reserva-card ${isPast ? 'past' : ''}`}>
@@ -276,7 +358,9 @@ const Reservas = () => {
                   value={formData.ci_mascota}
                   onChange={(e) => setFormData({...formData, ci_mascota: e.target.value})}
                 >
-                  <option value="">Selecciona una mascota</option>
+                  <option value="">
+                    {mascotas.length ? 'Selecciona una mascota' : 'No tienes mascotas registradas'}
+                  </option>
                   {mascotas.map(m => (
                     <option key={m.ci_mascota} value={m.ci_mascota}>
                       {m.nombre_mascota} ({m.especie})
@@ -291,12 +375,21 @@ const Reservas = () => {
                   id="servicio"
                   required
                   value={formData.id_servicio}
-                  onChange={(e) => setFormData({...formData, id_servicio: e.target.value})}
+                  onChange={(e) => {
+                    setFormData((current) => ({
+                      ...current,
+                      id_servicio: e.target.value,
+                      hora_reserva: '',
+                    }))
+                    setFormError('')
+                  }}
                 >
-                  <option value="">Selecciona un servicio</option>
+                  <option value="">
+                    {servicios.length ? 'Selecciona un servicio' : 'No hay servicios activos'}
+                  </option>
                   {servicios.map(s => (
                     <option key={s.id_servicio} value={s.id_servicio}>
-                      {s.nombre_servicio} - ${s.precio_base}
+                      {s.nombre_servicio} - Bs. {Number(s.precio_base).toFixed(2)}
                     </option>
                   ))}
                 </select>
@@ -306,8 +399,16 @@ const Reservas = () => {
                 <div className="form-group">
                   <label htmlFor="fecha">Fecha *</label>
                   <DatePicker
-                    selected={formData.fecha_reserva ? new Date(formData.fecha_reserva) : null}
-                    onChange={(date) => setFormData({...formData, fecha_reserva: date ? date.toISOString().split('T')[0] : ''})}
+                    id="fecha"
+                    selected={formData.fecha_reserva ? new Date(`${formData.fecha_reserva}T00:00:00`) : null}
+                    onChange={(date) => {
+                      setFormData((current) => ({
+                        ...current,
+                        fecha_reserva: date ? formatDateForDatabase(date) : '',
+                        hora_reserva: '',
+                      }))
+                      setFormError('')
+                    }}
                     dateFormat="dd/MM/yyyy"
                     placeholderText="Seleccionar fecha"
                     minDate={new Date()}
@@ -317,16 +418,50 @@ const Reservas = () => {
                 </div>
 
                 <div className="form-group">
-                  <label htmlFor="hora">Hora *</label>
-                  <input
-                    type="time"
+                  <label htmlFor="hora">Hora disponible *</label>
+                  <select
                     id="hora"
                     required
                     value={formData.hora_reserva}
-                    onChange={(e) => setFormData({...formData, hora_reserva: e.target.value})}
-                  />
+                    disabled={!formData.fecha_reserva || !formData.id_servicio || availabilityLoading || !availableSlots.length}
+                    onChange={(e) => {
+                      setFormData((current) => ({ ...current, hora_reserva: e.target.value }))
+                      setFormError('')
+                    }}
+                  >
+                    <option value="">
+                      {availabilityLoading
+                        ? 'Buscando horas disponibles...'
+                        : !formData.id_servicio || !formData.fecha_reserva
+                          ? 'Selecciona servicio y fecha'
+                          : availableSlots.length
+                            ? 'Selecciona una hora'
+                            : 'No hay horas disponibles'}
+                    </option>
+                    {availableSlots.map((slot) => (
+                      <option key={slot} value={slot}>{slot}</option>
+                    ))}
+                  </select>
                 </div>
               </div>
+
+              {availabilityError && (
+                <p className="reservation-form-alert" role="alert">{availabilityError}</p>
+              )}
+              {formData.fecha_reserva && formData.id_servicio && !availabilityLoading
+                && !availabilityError && availableSlots.length === 0 && (
+                  <p className="availability-message">
+                    No hay horarios disponibles para ese servicio y fecha. Los turnos respetan una hora de separación.
+                  </p>
+                )}
+
+              {formData.fecha_reserva && formData.id_servicio && availableSlots.length > 0 && (
+                <p className="availability-message">
+                  Las horas disponibles consideran los horarios asignados y dejan al menos una hora entre reservas.
+                </p>
+              )}
+
+              {formError && <p className="reservation-form-alert" role="alert">{formError}</p>}
 
               <div className="form-group">
                 <label htmlFor="comentarios">Comentarios</label>
@@ -343,8 +478,12 @@ const Reservas = () => {
                 <button type="button" className="btn-secondary" onClick={() => setShowModal(false)}>
                   Cancelar
                 </button>
-                <button type="submit" className="btn-primary">
-                  Crear Reserva
+                <button
+                  type="submit"
+                  className="btn-primary"
+                  disabled={saving || availabilityLoading || !mascotas.length || !servicios.length}
+                >
+                  {saving ? 'Guardando...' : 'Crear Reserva'}
                 </button>
               </div>
             </form>

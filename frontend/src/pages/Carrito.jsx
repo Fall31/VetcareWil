@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react'
 import { useCarrito } from '@/hooks'
+import { getCartTotal, mapLocalCartItems } from '@/utils/cartItems'
 import './Carrito.css'
 
 const Carrito = () => {
@@ -26,7 +27,7 @@ const Carrito = () => {
           })
 
           setItems(mappedItems)
-          setTotal(carrito.total ?? mappedItems.reduce((sum, item) => sum + item.subtotal, 0))
+          setTotal(carrito.total ?? getCartTotal(mappedItems))
           setLoading(false)
           return
         }
@@ -34,9 +35,9 @@ const Carrito = () => {
         console.warn('No se pudo cargar carrito desde backend, usando localStorage:', err)
       }
 
-      const carritoLocal = obtenerCarritoLocal()
+      const carritoLocal = mapLocalCartItems(obtenerCarritoLocal())
       setItems(carritoLocal)
-      setTotal(carritoLocal.reduce((sum, item) => sum + item.precio * item.cantidad, 0))
+      setTotal(getCartTotal(carritoLocal))
       setLoading(false)
     }
 

@@ -5,9 +5,16 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "dev:test": "vite --host 127.0.0.1 --port 5174 --strictPort",
     "build": "vite build",
     "lint": "eslint .",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test:unit": "node --test",
+    "test:unit:coverage": "c8 --all --include=src/domain/**/*.js --include=src/utils/**/*.js --reporter=text --reporter=html --reporter=lcov --reports-dir=coverage/unit node --test",
+    "cy:run": "cypress run --browser electron",
+    "cy:open": "cypress open",
+    "test:e2e": "start-server-and-test dev:test http://127.0.0.1:5174 cy:run",
+    "test:e2e:open": "start-server-and-test dev:test http://127.0.0.1:5174 cy:open"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.0.0",
@@ -17,15 +24,23 @@
     "react-router-dom": "^7.9.4"
   },
   "devDependencies": {
+    "@badeball/cypress-cucumber-preprocessor": "^28.0.1",
+    "@bahmutov/cypress-esbuild-preprocessor": "^2.2.8",
     "@eslint/js": "^9.36.0",
     "@types/react": "^19.1.16",
     "@types/react-dom": "^19.1.9",
     "@vitejs/plugin-react": "^5.0.4",
+    "c8": "^12.0.0",
+    "cypress": "^16.5.0",
     "eslint": "^9.36.0",
     "eslint-plugin-react-hooks": "^5.2.0",
     "eslint-plugin-react-refresh": "^0.4.22",
     "globals": "^16.4.0",
+    "start-server-and-test": "^3.0.13",
     "vite": "npm:rolldown-vite@7.1.14"
+  },
+  "cypress-cucumber-preprocessor": {
+    "stepDefinitions": "cypress/e2e/**/*.steps.js"
   },
   "overrides": {
     "vite": "npm:rolldown-vite@7.1.14"

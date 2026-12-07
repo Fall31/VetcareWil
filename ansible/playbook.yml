@@ -1,0 +1,94 @@
+- name: Configurar la VM y desplegar VetCare
+  hosts: all
+  become: true
+  vars:
+    app_dir: /opt/vetcare
+
+  tasks:
+    - name: Paquetes base
+      ansible.builtin.apt:
+        name: [git, curl, ca-certificates, gnupg, iptables, iptables-persistent]
+        state: present
+        update_cache: true
+
+    - name: Carpeta de llaves
+      ansible.builtin.file: { path: /etc/apt/keyrings, state: directory, mode: "0755" }
+
+    - name: Llave GPG de Docker
+      ansible.builtin.get_url:
+        url: https://download.docker.com/linux/ubuntu/gpg
+        dest: /etc/apt/keyrings/docker.asc
+        mode: "0644"
+
+    - name: Repositorio de Docker
+      ansible.builtin.apt_repository:
+        repo: >-
+          deb [arch={{ 'arm64' if ansible_architecture == 'aarch64' else 'amd64' }}
+          signed-by=/etc/apt/keyrings/docker.asc]
+          https://download.docker.com/linux/ubuntu noble stable
+        filename: docker
+        state: present
+
+    - name: Instalar Docker y Compose
+      ansible.builtin.apt:
+        name: [docker-ce, docker-ce-cli, containerd.io, docker-buildx-plugin, docker-compose-plugin]
+        state: present
+        update_cache: true
+
+    - name: Docker activo al arrancar
+      ansible.builtin.service: { name: docker, state: started, enabled: true }
+
+    - name: Usuario ubuntu en el grupo docker
+      ansible.builtin.user: { name: ubuntu, groups: docker, append: true }
+
+    # ---- iptables: puertos 22, 80 y 443 (antes del REJECT de la imagen de OCI) ----
+    - name: Abrir puertos en iptables
+      ansible.builtin.iptables:
+        chain: INPUT
+        protocol: tcp
+        destination_port: "{{ item.port }}"
+        jump: ACCEPT
+        action: insert
+        comment: "{{ item.name }}"
+      loop:
+        - { port: "22", name: Permitir SSH }
+        - { port: "80", name: Permitir HTTP }
+        - { port: "443", name: Permitir HTTPS }
+
+    - name: Guardar reglas
+      ansible.builtin.command: netfilter-persistent save
+      changed_when: true
+
+    # ---- Despliegue ----
+    - name: Carpeta de la app
+      ansible.builtin.file: { path: "{{ app_dir }}", state: directory, owner: ubuntu, mode: "0755" }
+
+    - name: Copiar docker-compose de producción
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../docker-compose.prod.yml"
+        dest: "{{ app_dir }}/docker-compose.yml"
+        owner: ubuntu
+        mode: "0644"
+
+    - name: .env de compose (usuario de Docker Hub)
+      ansible.builtin.copy:
+        dest: "{{ app_dir }}/.env"
+        content: "DOCKERHUB_USERNAME={{ dockerhub_username }}\n"
+        owner: ubuntu
+        mode: "0600"
+
+    - name: backend.env con las credenciales de Supabase
+      ansible.builtin.copy:
+        dest: "{{ app_dir }}/backend.env"
+        content: |
+          SUPABASE_URL={{ supabase_url }}
+          SUPABASE_SERVICE_KEY={{ supabase_service_key }}
+        owner: ubuntu
+        mode: "0600"
+      no_log: true
+
+    - name: Descargar imágenes y levantar la app
+      community.docker.docker_compose_v2:
+        project_src: "{{ app_dir }}"
+        pull: always
+        state: present
