@@ -30,6 +30,12 @@ jobs:
     defaults:
       run:
         working-directory: backend
+    env:
+      # server.js crea el cliente de Supabase al importarse y falla si faltan estas variables.
+      # Con USE_MOCK no se hace ninguna llamada real, por eso basta con valores de prueba.
+      USE_MOCK: "true"
+      SUPABASE_URL: https://test-project.supabase.co
+      SUPABASE_SERVICE_KEY: service-key-de-prueba
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -42,8 +48,6 @@ jobs:
         run: npm run test:unit
       - name: Pruebas de integración
         run: npm run test:integration
-        env:
-          USE_MOCK: "true"
 
   frontend-tests:
     name: Frontend (lint, unitarias, build)

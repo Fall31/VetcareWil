@@ -119,6 +119,11 @@
     transform: translateY(0);
   }
 
+.view-btn {
+  width: 45px;
+  height: 45px;
+  border: 2px solid #E0E7EF;
+  background: white;
   border-radius: 0.75rem;
   cursor: pointer;
   font-size: 1.3rem;
